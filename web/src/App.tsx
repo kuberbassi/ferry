@@ -17,6 +17,11 @@ type ActiveRoute =
   | { kind: 'legal'; page: 'privacy' | 'terms' };
 
 function getInitialRoute(): ActiveRoute {
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/privacy' || path === '/terms') {
+    return { kind: 'legal', page: path === '/privacy' ? 'privacy' : 'terms' };
+  }
+
   const params = new URLSearchParams(window.location.search);
   const s = params.get('s');
   if (s && s.trim().length > 0) {
@@ -78,6 +83,44 @@ export const App: React.FC = () => {
   }, [dark]);
 
   useEffect(() => {
+    const page = route.kind === 'legal' ? route.page : null;
+    const title =
+      page === 'privacy'
+        ? 'Privacy Policy - Ferry'
+        : page === 'terms'
+          ? 'Terms of Use - Ferry'
+          : 'Ferry - Big files. One scan. Zero storage.';
+    const description =
+      page === 'privacy'
+        ? 'Learn how Ferry handles your files, connection metadata, and temporary sessions.'
+        : page === 'terms'
+          ? 'Review the practical expectations, limitations, and responsibilities when using Ferry.'
+          : 'Big files. One scan. Zero storage. Send files or folders directly between devices.';
+    const canonicalPath = page ? `/${page}` : '/';
+    const canonicalUrl = new URL(canonicalPath, window.location.origin).toString();
+
+    document.title = title;
+    const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    canonical?.setAttribute('href', canonicalUrl);
+    document.querySelector<HTMLMetaElement>('meta[name="description"]')
+      ?.setAttribute('content', description);
+    document.querySelector<HTMLMetaElement>('meta[property="og:title"]')
+      ?.setAttribute('content', title);
+    document.querySelector<HTMLMetaElement>('meta[property="og:description"]')
+      ?.setAttribute('content', description);
+    document.querySelector<HTMLMetaElement>('meta[property="og:url"]')
+      ?.setAttribute('content', canonicalUrl);
+
+    if (page && window.location.pathname !== canonicalPath) {
+      const url = new URL(window.location.href);
+      url.pathname = canonicalPath;
+      url.searchParams.delete('p');
+      url.searchParams.delete('s');
+      window.history.replaceState({}, '', url.toString());
+    }
+  }, [route]);
+
+  useEffect(() => {
     const ctx = gsap.context(() => {
       if (navRef.current) {
         gsap.fromTo(
@@ -94,6 +137,7 @@ export const App: React.FC = () => {
     const url = new URL(window.location.href);
     url.searchParams.delete('s');
     url.searchParams.delete('p');
+    url.pathname = '/';
     window.history.replaceState({}, '', url.toString());
     setRoute({ kind: 'sender' });
   };
@@ -101,7 +145,8 @@ export const App: React.FC = () => {
   const navigateLegal = (page: 'privacy' | 'terms') => {
     const url = new URL(window.location.href);
     url.searchParams.delete('s');
-    url.searchParams.set('p', page);
+    url.searchParams.delete('p');
+    url.pathname = `/${page}`;
     window.history.replaceState({}, '', url.toString());
     setRoute({ kind: 'legal', page });
     window.scrollTo({ top: 0, behavior: 'smooth' });

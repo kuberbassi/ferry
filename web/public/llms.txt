@@ -12,6 +12,6 @@ Ferry is a temporary, no-account web app for sending large files, multi-file col
 ## Core Pages
 
 - [Home](https://ferry.kuberbassi.com/): Select files or folders, create a temporary session, and share via QR code or link.
-- [Privacy Policy](https://ferry.kuberbassi.com/?p=privacy): Explains zero permanent file storage, temporary signalling metadata, and TURN relay handling.
-- [Terms of Use](https://ferry.kuberbassi.com/?p=terms): Explains sender availability requirements, browser constraints, and integrity verification.
+- [Privacy Policy](https://ferry.kuberbassi.com/privacy): Explains zero permanent file storage, temporary signalling metadata, and TURN relay handling.
+- [Terms of Use](https://ferry.kuberbassi.com/terms): Explains sender availability requirements, browser constraints, and integrity verification.
 - [Full Documentation](https://ferry.kuberbassi.com/llms-full.txt): Complete technical and architectural reference.
