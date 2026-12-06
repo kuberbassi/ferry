@@ -18,9 +18,15 @@ Sender Browser  ── WebRTC DataChannel (DTLS) ──▶  Recipient Browser
                     (signalling only, 0 storage)
 ```
 
+### Features
+
+- **Direct P2P Streaming:** End-to-end DTLS-encrypted WebRTC DataChannel transfers with SHA-256 verification and automatic resume.
+- **Installable PWA & Mobile Share Sheet:** Includes Web Share Target support (`manifest.webmanifest` + `sw.js`) so installed Android PWAs appear in the system Share menu.
+- **Ephemeral & Token-Gated:** Separate in-memory `sender_token` and `recipient_token` (passed via URL `#t=` fragment), `no-store` API headers, and configurable CORS.
+
 ### Stack
 
-- **Frontend** — React, TypeScript, Tailwind CSS, GSAP
+- **Frontend** — React, TypeScript, Vite, Tailwind CSS, GSAP
 - **Signalling** — Rust, Tokio, Axum, WebSockets
 
 ### Run Locally
@@ -37,6 +43,17 @@ cd server && cargo run
 # 2. Frontend (:5173) — terminal 2
 cd web && npm install && npm run dev
 ```
+
+### Environment Variables (Optional)
+
+| Variable | Description |
+| --- | --- |
+| `PORT` | Server listen port (default `8787`) |
+| `STATIC_DIR` | Path to built frontend (`web/dist`) served by Axum |
+| `ALLOWED_ORIGINS` | Comma-separated CORS origins (optional; same-origin works without it) |
+| `TURN_URL` | Optional TURN server URL(s), comma-separated (e.g. `turns:...,turn:...`) |
+| `TURN_USERNAME` | Optional TURN username |
+| `TURN_CREDENTIAL` | Optional TURN credential |
 
 ### Deploy
 

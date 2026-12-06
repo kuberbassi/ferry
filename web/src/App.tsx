@@ -119,6 +119,9 @@ export const App: React.FC = () => {
     const canonicalUrl = new URL(canonicalPath, window.location.origin).toString();
 
     document.title = title;
+    document
+      .querySelector<HTMLMetaElement>('meta[name="robots"]')
+      ?.setAttribute('content', route.kind === 'recipient' ? 'noindex, nofollow' : 'index, follow');
     const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
     canonical?.setAttribute('href', canonicalUrl);
     document.querySelector<HTMLMetaElement>('meta[name="description"]')

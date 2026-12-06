@@ -75,14 +75,16 @@ export const LegalPage: React.FC<LegalPageProps> = ({ page, onBack, onSwitch }) 
               </h2>
               <p>
                 To connect two browsers, Ferry&apos;s signalling service temporarily holds minimal
-                session metadata in memory: a random session identifier, sender authorization token,
-                optional transfer label, expiry policy, and WebRTC connection negotiation data (SDP
-                offers, answers, and ICE candidates).
+                session metadata in memory: a random session identifier, sender and recipient
+                authorization tokens, optional transfer label, expiry policy, and WebRTC connection
+                negotiation data (SDP offers, answers, and ICE candidates).
               </p>
               <p>
-                Your IP address is processed briefly for rate limiting and peer discovery (STUN).
-                Session metadata is deleted automatically when you end the transfer, close the
-                sender tab, or reach the configured expiry time.
+                The recipient access key is placed in the URL fragment (<code>#t=…</code>), which
+                browsers do not send to web servers or in HTTP Referer headers, and is verified over
+                the encrypted WebSocket connection. Your IP address is processed briefly for rate
+                limiting and peer discovery (STUN). Session metadata is deleted automatically when
+                you end the transfer, close the sender tab, or reach the configured expiry time.
               </p>
             </section>
 
@@ -100,12 +102,40 @@ export const LegalPage: React.FC<LegalPageProps> = ({ page, onBack, onSwitch }) 
 
             <section className="space-y-2">
               <h2 className="text-[16px] font-semibold text-[#1D1D1F] dark:text-white">
-                4. Link &amp; QR Security
+                4. On-Device Browser Storage (Resume &amp; Mobile Share Target)
               </h2>
               <p>
-                Anyone who has your transfer link or scans your QR code while the session is active
-                can request the files you selected. Share links only with intended recipients, and
-                end the transfer when finished.
+                Ferry uses local browser storage (<code>IndexedDB</code> and theme preference in{' '}
+                <code>localStorage</code>) strictly on your own device—never uploaded to any server:
+              </p>
+              <ul className="list-disc space-y-1 pl-5">
+                <li>
+                  Temporary transfer resume blocks on the recipient&apos;s device so interrupted
+                  downloads can recover automatically (cleared on completion or expiry).
+                </li>
+                <li>
+                  Temporary handoff of files shared into the installed Ferry mobile app via the OS
+                  Share menu (cleared immediately once queued in the sender view).
+                </li>
+              </ul>
+            </section>
+
+            <section className="space-y-2">
+              <h2 className="text-[16px] font-semibold text-[#1D1D1F] dark:text-white">
+                5. Link &amp; QR Security
+              </h2>
+              <p>
+                Anyone who has your full transfer link (including its access key) or scans your QR
+                code while the session is active can request the files you selected. Share links
+                only with intended recipients, and end the transfer when finished. Questions? Reach
+                out at{' '}
+                <a
+                  href="mailto:me@kuberbassi.com"
+                  className="font-medium text-[#0071e3] hover:underline dark:text-[#2997ff]"
+                >
+                  me@kuberbassi.com
+                </a>
+                .
               </p>
             </section>
           </div>
