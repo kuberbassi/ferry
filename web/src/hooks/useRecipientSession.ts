@@ -712,14 +712,21 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
         return;
       }
 
-      requestedIdsRef.current = fileIds;
-      for (const id of fileIds) {
+      // Shortest-Job-First: download smallest files first so most items finish & verify quickly
+      const sortedIds = [...fileIds].sort((a, b) => {
+        const sizeA = filesRef.current.find((f) => f.id === a)?.size ?? Number.MAX_SAFE_INTEGER;
+        const sizeB = filesRef.current.find((f) => f.id === b)?.size ?? Number.MAX_SAFE_INTEGER;
+        return sizeA - sizeB;
+      });
+
+      requestedIdsRef.current = sortedIds;
+      for (const id of sortedIds) {
         completedIdsRef.current.delete(id);
       }
 
       setState((prev) => {
         const nextProgress = { ...prev.fileProgress };
-        for (const id of fileIds) {
+        for (const id of sortedIds) {
           const meta = filesRef.current.find((f) => f.id === id);
           nextProgress[id] = {
             fileId: id,
@@ -736,7 +743,7 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
       });
 
       const requests = await Promise.all(
-        fileIds.map(async (fileId) => {
+        sortedIds.map(async (fileId) => {
           if (saveToFolder) return { fileId, startOffset: 0 };
           const meta = await getResumeMeta(sessionId, fileId);
           return { fileId, startOffset: meta?.ackedBytes ?? 0 };
