@@ -46,6 +46,25 @@ export const SenderView: React.FC = () => {
   const [selectedExpiryIdx, setSelectedExpiryIdx] = useState(1);
   const [isDragging, setIsDragging] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [addedToast, setAddedToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showAddedToast = (collected: LocalTransferItem[]) => {
+    if (collected.length === 0) return;
+    const addedBytes = collected.reduce((sum, item) => sum + item.meta.size, 0);
+    const message =
+      collected.length === 1
+        ? `Added ${collected[0].meta.name} (${formatBytes(addedBytes)})`
+        : `Added ${collected.length} files (${formatBytes(addedBytes)})`;
+    setAddedToast(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setAddedToast(null);
+      toastTimerRef.current = null;
+    }, 2800);
+  };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -75,6 +94,7 @@ export const SenderView: React.FC = () => {
       const collected = collectFromFileList(payload.files);
       if (collected.length > 0) {
         setItems((prev) => mergeLocalItems(prev, collected));
+        showAddedToast(collected);
       }
       if (payload.label) {
         setLabel((prev) => prev || payload.label || '');
@@ -232,6 +252,7 @@ export const SenderView: React.FC = () => {
     const collected = await collectFromDataTransfer(e.dataTransfer);
     if (collected.length > 0) {
       setItems((prev) => mergeLocalItems(prev, collected));
+      showAddedToast(collected);
     }
   };
 
@@ -239,6 +260,7 @@ export const SenderView: React.FC = () => {
     if (e.target.files && e.target.files.length > 0) {
       const collected = collectFromFileList(e.target.files);
       setItems((prev) => mergeLocalItems(prev, collected));
+      showAddedToast(collected);
       e.target.value = '';
     }
   };
@@ -287,6 +309,16 @@ export const SenderView: React.FC = () => {
 
   return (
     <div className="space-y-5 sm:space-y-10">
+      {addedToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="liquid-glass-pill animate-pop-in pointer-events-none fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-1/2 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2 text-[13px] font-medium text-[#1d1d1f] shadow-lg dark:text-white"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-[#34C759] dark:text-[#30D158]" />
+          <span className="truncate">{addedToast}</span>
+        </div>
+      )}
       <input
         ref={fileInputRef}
         type="file"
