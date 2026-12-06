@@ -2,6 +2,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, RwLock};
@@ -46,6 +47,7 @@ pub enum ClientSignal {
     },
     JoinRecipient {
         session_id: String,
+        recipient_token: String,
     },
     Offer {
         sdp: String,
@@ -113,6 +115,7 @@ pub type SignalTx = mpsc::UnboundedSender<ServerSignal>;
 pub struct Session {
     pub id: String,
     pub sender_token: String,
+    pub recipient_token: String,
     pub label: Option<String>,
     pub expiry_policy: ExpiryPolicy,
     pub state: SessionState,
@@ -121,6 +124,8 @@ pub struct Session {
     pub last_activity_ms: u64,
     pub creator_ip: Option<IpAddr>,
     pub sender_tx: Option<SignalTx>,
+    pub sender_conn_id: Option<u64>,
+    pub sender_disconnect_seq: u64,
     pub recipients: HashMap<String, SignalTx>,
 }
 
@@ -140,6 +145,7 @@ pub struct PublicSessionInfo {
 pub struct CreateSessionResponse {
     pub session_id: String,
     pub sender_token: String,
+    pub recipient_token: String,
     pub expiry_policy: ExpiryPolicy,
     pub expires_at_ms: Option<u64>,
 }
@@ -147,6 +153,7 @@ pub struct CreateSessionResponse {
 #[derive(Debug, Clone)]
 pub struct SessionStore {
     inner: Arc<RwLock<HashMap<String, Session>>>,
+    next_conn_id: Arc<AtomicU64>,
 }
 
 impl Default for SessionStore {
@@ -159,6 +166,7 @@ impl SessionStore {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
+            next_conn_id: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -202,6 +210,7 @@ impl SessionStore {
 
         let id = generate_token(16);
         let sender_token = generate_token(24);
+        let recipient_token = generate_token(24);
         let sanitized_label = label
             .map(|l| l.trim().chars().take(80).collect::<String>())
             .filter(|l| !l.is_empty());
@@ -209,6 +218,7 @@ impl SessionStore {
         let session = Session {
             id: id.clone(),
             sender_token: sender_token.clone(),
+            recipient_token: recipient_token.clone(),
             label: sanitized_label,
             expiry_policy,
             state: SessionState::Waiting,
@@ -217,6 +227,8 @@ impl SessionStore {
             last_activity_ms: now,
             creator_ip,
             sender_tx: None,
+            sender_conn_id: None,
+            sender_disconnect_seq: 0,
             recipients: HashMap::new(),
         };
 
@@ -225,6 +237,7 @@ impl SessionStore {
         Ok(CreateSessionResponse {
             session_id: id,
             sender_token,
+            recipient_token,
             expiry_policy,
             expires_at_ms,
         })
@@ -272,7 +285,7 @@ impl SessionStore {
         session_id: &str,
         sender_token: &str,
         tx: SignalTx,
-    ) -> Result<(), (&'static str, &'static str)> {
+    ) -> Result<u64, (&'static str, &'static str)> {
         let mut guard = self.inner.write().await;
         let Some(session) = guard.get_mut(session_id) else {
             return Err(("not_found", "Transfer session does not exist or has expired."));
@@ -287,7 +300,16 @@ impl SessionStore {
             return Err(("unauthorized", "Invalid sender token for this session."));
         }
 
+        if let Some(prev_tx) = session.sender_tx.take() {
+            let _ = prev_tx.send(ServerSignal::Error {
+                code: "session_superseded".to_string(),
+                message: "Sender connected from another connection.".to_string(),
+            });
+        }
+
+        let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
         session.sender_tx = Some(tx.clone());
+        session.sender_conn_id = Some(conn_id);
         session.last_activity_ms = now_ms();
 
         let _ = tx.send(ServerSignal::Joined {
@@ -304,12 +326,13 @@ impl SessionStore {
             });
         }
 
-        Ok(())
+        Ok(conn_id)
     }
 
     pub async fn join_recipient(
         &self,
         session_id: &str,
+        recipient_token: &str,
         tx: SignalTx,
     ) -> Result<String, (&'static str, &'static str)> {
         let mut guard = self.inner.write().await;
@@ -321,6 +344,9 @@ impl SessionStore {
                 notify_session_ended(removed, "expired");
             }
             return Err(("expired", "Transfer session has expired."));
+        }
+        if !constant_time_eq(&session.recipient_token, recipient_token) {
+            return Err(("unauthorized", "Invalid recipient token for this session."));
         }
         if session.sender_tx.is_none() {
             return Err((
@@ -362,6 +388,7 @@ impl SessionStore {
     pub async fn relay_from_sender(
         &self,
         session_id: &str,
+        conn_id: u64,
         recipient_id: Option<&str>,
         signal: ServerSignal,
     ) {
@@ -369,6 +396,9 @@ impl SessionStore {
         let Some(session) = guard.get_mut(session_id) else {
             return;
         };
+        if session.sender_conn_id != Some(conn_id) {
+            return;
+        }
         session.last_activity_ms = now_ms();
 
         if let Some(rid) = recipient_id {
@@ -396,27 +426,35 @@ impl SessionStore {
         }
     }
 
-    pub async fn update_state(&self, session_id: &str, state: SessionState) {
+    pub async fn update_state(&self, session_id: &str, conn_id: u64, state: SessionState) {
         let mut guard = self.inner.write().await;
         if let Some(session) = guard.get_mut(session_id) {
-            session.state = state;
-            session.last_activity_ms = now_ms();
+            if session.sender_conn_id == Some(conn_id) {
+                session.state = state;
+                session.last_activity_ms = now_ms();
+            }
         }
     }
 
-    pub async fn disconnect_sender(&self, session_id: &str) {
+    pub async fn disconnect_sender(&self, session_id: &str, conn_id: u64) -> Option<u64> {
         let mut guard = self.inner.write().await;
         if let Some(session) = guard.get_mut(session_id) {
-            session.sender_tx = None;
-            session.last_activity_ms = now_ms();
+            if session.sender_conn_id == Some(conn_id) {
+                session.sender_tx = None;
+                session.sender_conn_id = None;
+                session.sender_disconnect_seq += 1;
+                session.last_activity_ms = now_ms();
+                return Some(session.sender_disconnect_seq);
+            }
         }
+        None
     }
 
-    pub async fn cleanup_sender_if_offline(&self, session_id: &str) {
+    pub async fn cleanup_sender_if_offline(&self, session_id: &str, disconnect_seq: u64) {
         let mut guard = self.inner.write().await;
         let should_remove = guard
             .get(session_id)
-            .map(|s| s.sender_tx.is_none())
+            .map(|s| s.sender_tx.is_none() && s.sender_disconnect_seq == disconnect_seq)
             .unwrap_or(false);
         if should_remove {
             if let Some(removed) = guard.remove(session_id) {
@@ -588,14 +626,21 @@ mod tests {
             .unwrap();
 
         let (s_tx, mut s_rx) = mpsc::unbounded_channel();
-        store
+        let conn_id = store
             .join_sender(&created.session_id, &created.sender_token, s_tx)
             .await
             .unwrap();
 
+        let (bad_tx, _bad_rx) = mpsc::unbounded_channel();
+        let bad_err = store
+            .join_recipient(&created.session_id, "wrong_recipient_token", bad_tx)
+            .await
+            .unwrap_err();
+        assert_eq!(bad_err.0, "unauthorized");
+
         let (r_tx, mut r_rx) = mpsc::unbounded_channel();
         let rid = store
-            .join_recipient(&created.session_id, r_tx)
+            .join_recipient(&created.session_id, &created.recipient_token, r_tx)
             .await
             .unwrap();
 
@@ -610,12 +655,64 @@ mod tests {
         assert!(matches!(r_rx.recv().await, Some(ServerSignal::Joined { .. })));
 
         // Sender disconnects and does not reconnect within grace period
-        store.disconnect_sender(&created.session_id).await;
-        store.cleanup_sender_if_offline(&created.session_id).await;
+        let seq = store.disconnect_sender(&created.session_id, conn_id).await.unwrap();
+        store.cleanup_sender_if_offline(&created.session_id, seq).await;
         assert!(matches!(
             r_rx.recv().await,
             Some(ServerSignal::SessionEnded { reason }) if reason == "sender_disconnected"
         ));
+        assert!(store.get_public_info(&created.session_id).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn superseded_sender_disconnect_does_not_drop_active_session() {
+        let store = SessionStore::new();
+        let created = store
+            .create_session(ExpiryPolicy::Duration, Some(300), None, None)
+            .await
+            .unwrap();
+
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let conn1 = store
+            .join_sender(&created.session_id, &created.sender_token, tx1)
+            .await
+            .unwrap();
+        assert!(matches!(rx1.recv().await, Some(ServerSignal::Joined { .. })));
+
+        // Reconnect / second connection supersedes first
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let conn2 = store
+            .join_sender(&created.session_id, &created.sender_token, tx2)
+            .await
+            .unwrap();
+        assert_ne!(conn1, conn2);
+        assert!(matches!(
+            rx1.recv().await,
+            Some(ServerSignal::Error { code, .. }) if code == "session_superseded"
+        ));
+        assert!(matches!(rx2.recv().await, Some(ServerSignal::Joined { .. })));
+
+        // Stale disconnect from conn1 must be a no-op
+        assert!(store.disconnect_sender(&created.session_id, conn1).await.is_none());
+        assert!(store.get_public_info(&created.session_id).await.unwrap().sender_online);
+
+        // Disconnecting active conn2 marks offline and returns seq1
+        let seq1 = store.disconnect_sender(&created.session_id, conn2).await.unwrap();
+
+        // Reconnect and disconnect again -> seq2 != seq1, so stale cleanup(seq1) must not delete
+        let (tx3, _rx3) = mpsc::unbounded_channel();
+        let conn3 = store
+            .join_sender(&created.session_id, &created.sender_token, tx3)
+            .await
+            .unwrap();
+        store.cleanup_sender_if_offline(&created.session_id, seq1).await;
+        assert!(store.get_public_info(&created.session_id).await.is_some());
+
+        let seq2 = store.disconnect_sender(&created.session_id, conn3).await.unwrap();
+        store.cleanup_sender_if_offline(&created.session_id, seq1).await;
+        assert!(store.get_public_info(&created.session_id).await.is_some());
+
+        store.cleanup_sender_if_offline(&created.session_id, seq2).await;
         assert!(store.get_public_info(&created.session_id).await.is_none());
     }
 }

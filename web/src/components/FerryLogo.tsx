@@ -5,79 +5,40 @@ import { Laptop, Smartphone, Lock, Radio } from 'lucide-react';
 export const FerryLogo: React.FC<{ className?: string }> = ({ className = '' }) => (
   <div className={`group inline-flex items-center gap-2.5 select-none ${className}`}>
     {/* Apple App-Icon Squircle containing the custom Ferry mark */}
-    <div className="relative flex h-9 w-9 items-center justify-center overflow-hidden rounded-[10px] bg-gradient-to-b from-[#38BDF8] via-[#0071e3] to-[#092B68] shadow-[inset_0_1px_1px_rgba(255,255,255,0.6),inset_0_-1px_2px_rgba(0,0,0,0.25),0_4px_14px_rgba(0,113,227,0.35)] transition-transform duration-300 group-hover:scale-[1.05]">
-      {/* Subtle Apple-style top specular gloss */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-[48%] bg-gradient-to-b from-white/30 to-transparent" />
+    <div className="relative flex h-9 w-9 items-center justify-center overflow-hidden rounded-[10px] bg-gradient-to-b from-[#38BDF8] via-[#0071e3] to-[#082870] shadow-[inset_0_1px_1px_rgba(255,255,255,0.6),inset_0_-1px_2px_rgba(0,0,0,0.28),0_4px_14px_rgba(0,113,227,0.35)] ring-1 ring-white/20 ring-inset transition-transform duration-300 group-hover:scale-[1.06]">
+      {/* Seamless top radial specular sheen */}
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            'radial-gradient(circle at 50% 6%, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.08) 55%, transparent 100%)',
+        }}
+      />
 
       <svg
         xmlns="http://www.w3.org/2000/svg"
-        viewBox="0 0 1200 760"
-        className="relative h-6 w-7 drop-shadow-[0_1px_2px_rgba(0,0,0,0.2)]"
+        viewBox="0 0 600 480"
+        className="relative h-[26px] w-[30px] translate-y-[0.5px] drop-shadow-[0_1px_2px_rgba(4,22,66,0.28)]"
         role="img"
         aria-label="Ferry icon"
       >
-        <g fill="none" strokeLinecap="round" strokeLinejoin="round">
-          {/* Navigation arc */}
+        <g fill="#ffffff">
+          {/* Four-point navigation star */}
           <path
-            d="M238 345 C405 205 612 113 835 102"
-            stroke="rgba(255,255,255,0.75)"
-            strokeWidth="24"
+            d="M446 18 C454 63 467 76 512 84 C467 92 454 105 446 150 C438 105 425 92 380 84 C425 76 438 63 446 18 Z"
+            className="origin-[446px_84px] transition-transform duration-500 group-hover:scale-110"
           />
-          <path
-            d="M939 111 C1047 122 1083 174 1046 235 C1016 284 957 338 902 391"
-            stroke="rgba(255,255,255,0.65)"
-            strokeWidth="24"
-          />
-          {/* Upper deck & bridge */}
-          <path
-            d="M458 408 L502 354 Q526 326 567 326 H665 Q691 326 714 348 L777 408"
-            stroke="#ffffff"
-            strokeWidth="28"
-          />
-          <path
-            d="M585 325 L601 265 Q606 245 629 245 H666 Q687 245 705 260 L735 282"
-            stroke="#ffffff"
-            strokeWidth="28"
-          />
-          {/* Flag */}
-          <path d="M650 245 V174" stroke="#ffffff" strokeWidth="22" />
-          <path
-            d="M655 177 Q700 159 739 179 Q704 201 655 190 Z"
-            fill="#ffffff"
-            stroke="none"
-          />
+          {/* Sweeping crescent navigation arc */}
+          <path d="M89 358 C56 294 38 198 92 114 C146 32 278 14 398 66 C304 42 210 60 148 130 C96 188 86 276 89 358 Z" />
+          {/* Upper bridge & radar fin */}
+          <path d="M216 186 C252 172 298 166 336 168 C356 170 368 178 384 198 C350 200 304 206 246 221 C254 205 256 196 216 186 Z" />
+          {/* Mid cabin arch */}
+          <path d="M106 359 C130 318 154 282 177 258 C185 250 198 245 216 240 C272 225 344 212 398 214 C418 215 430 220 444 231 L475 255 L450 256 L422 237 C382 235 330 242 276 254 C266 257 258 264 250 276 L232 305 C192 319 148 338 106 359 Z" />
           {/* Main hull */}
-          <path
-            d="M328 500 L380 427 Q399 400 438 397 L826 397 Q855 397 876 420 L946 500 Q899 458 854 449 Q812 441 764 441 H480 Q407 441 328 500 Z"
-            fill="#ffffff"
-            stroke="none"
-          />
-          {/* Windows */}
-          <g fill="#0071e3" stroke="none">
-            <path d="M615 453 L655 453 L630 493 H589 Z" />
-            <path d="M690 453 L730 453 L705 493 H664 Z" />
-            <path d="M765 453 L805 453 L780 493 H739 Z" />
-            <path d="M840 453 L880 453 L855 493 H814 Z" />
-          </g>
-          {/* Wave one */}
-          <path
-            d="M70 531 C170 581 261 539 361 505 C464 470 535 474 626 504 C704 530 759 540 836 506 C935 462 1027 472 1131 535 C1028 499 953 497 864 534 C770 574 693 576 595 543 C505 513 438 510 355 540 C247 580 160 590 70 531 Z"
-            fill="rgba(255,255,255,0.92)"
-            stroke="none"
-          />
-          {/* Wave two */}
-          <path
-            d="M300 635 C445 661 591 635 737 584 C878 535 1005 520 1130 548 C1025 527 918 554 800 604 C630 676 450 704 300 635 Z"
-            fill="rgba(255,255,255,0.6)"
-            stroke="none"
-          />
+          <path d="M174 349 C292 296 440 264 579 271 C583 271 584 274 581 277 C548 317 516 356 486 400 C448 400 412 388 368 370 C306 344 242 338 174 349 Z" />
+          {/* Sweeping wave */}
+          <path d="M13 447 C72 386 134 358 194 362 C252 366 308 400 370 410 C426 420 482 414 534 401 C488 448 432 468 374 462 C314 456 260 412 196 402 C136 392 74 408 13 447 Z" />
         </g>
-        {/* Four-point navigation sparkle */}
-        <path
-          d="M939 26 C950 92 964 105 1030 116 C964 127 950 141 939 207 C928 141 914 127 848 116 C914 105 928 92 939 26 Z"
-          fill="#ffffff"
-          className="origin-[939px_116px] transition-transform duration-500 group-hover:scale-110"
-        />
       </svg>
     </div>
 
@@ -176,6 +137,11 @@ export const PeerLinkVisualizer: React.FC<PeerLinkVisualizerProps> = ({
           <div className="mt-1 flex items-center justify-center">
             {connected ? (
               <span
+                title={
+                  connectionMode === 'relayed'
+                    ? 'Traffic routed via TURN relay; WebRTC DTLS still encrypts file contents end-to-end.'
+                    : 'Direct peer-to-peer WebRTC connection encrypted with DTLS.'
+                }
                 className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium sm:px-2.5 sm:text-[11px] ${
                   connectionMode === 'relayed'
                     ? 'bg-[#FF9500]/15 text-[#FF9500]'

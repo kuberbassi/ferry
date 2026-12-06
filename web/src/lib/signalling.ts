@@ -17,6 +17,7 @@ export interface ClientConfigResponse {
 export interface CreateSessionResponse {
   session_id: string;
   sender_token: string;
+  recipient_token: string;
   expiry_policy: ExpiryPolicy;
   expires_at_ms: number | null;
 }

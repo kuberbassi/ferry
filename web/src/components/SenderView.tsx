@@ -19,6 +19,7 @@ import {
   LocalTransferItem,
   mergeLocalItems,
 } from '../lib/fileCollector';
+import { consumePendingSharedPayload } from '../lib/shareTarget';
 import { ExpiryPolicy, formatBytes } from '../lib/protocol';
 import { useSenderSession } from '../hooks/useSenderSession';
 import { FileRow } from './FileRow';
@@ -62,6 +63,54 @@ export const SenderView: React.FC = () => {
     activeExpiry.policy,
     activeExpiry.ttl
   );
+
+  // Pull in any files or links shared into the installed Ferry PWA via the mobile share sheet
+  useEffect(() => {
+    let active = true;
+
+    const loadShared = async () => {
+      const payload = await consumePendingSharedPayload();
+      if (!active || !payload) return;
+
+      const collected = collectFromFileList(payload.files);
+      if (collected.length > 0) {
+        setItems((prev) => mergeLocalItems(prev, collected));
+      }
+      if (payload.label) {
+        setLabel((prev) => prev || payload.label || '');
+      }
+
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('shared') || url.pathname === '/share-target') {
+        url.searchParams.delete('shared');
+        if (url.pathname === '/share-target') url.pathname = '/';
+        window.history.replaceState({}, '', url.toString());
+      }
+    };
+
+    loadShared();
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel('ferry-share-target');
+      channel.onmessage = (event) => {
+        if (event.data?.type === 'shared') {
+          loadShared();
+        }
+      };
+    }
+
+    const onFocus = () => {
+      loadShared();
+    };
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      active = false;
+      channel?.close();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
 
   const totalSize = useMemo(
     () => items.reduce((sum, item) => sum + item.meta.size, 0),

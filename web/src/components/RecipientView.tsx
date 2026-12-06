@@ -24,15 +24,17 @@ import {
 
 interface RecipientViewProps {
   sessionId: string;
+  recipientToken: string;
   onExitToSender: () => void;
 }
 
 export const RecipientView: React.FC<RecipientViewProps> = ({
   sessionId,
+  recipientToken,
   onExitToSender,
 }) => {
   const { state, requestFiles, cancelFile, cancelAll, reconnect } =
-    useRecipientSession(sessionId);
+    useRecipientSession(sessionId, recipientToken);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const supportsDirectoryPicker = 'showDirectoryPicker' in window;

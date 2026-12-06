@@ -55,7 +55,7 @@ export interface RecipientSessionState {
   directoryMode: boolean;
 }
 
-export function useRecipientSession(sessionId: string) {
+export function useRecipientSession(sessionId: string, recipientToken: string) {
   const [state, setState] = useState<RecipientSessionState>({
     lifecycle: 'connecting',
     sessionInfo: null,
@@ -411,6 +411,15 @@ export function useRecipientSession(sessionId: string) {
     signallingRef.current?.close();
 
     endedBySenderRef.current = false;
+    if (!recipientToken) {
+      setState((prev) => ({
+        ...prev,
+        lifecycle: 'failed',
+        speedBps: 0,
+        errorMessage: 'This transfer link is missing its access key. Ask the sender for the full link.',
+      }));
+      return;
+    }
     setState((prev) => ({ ...prev, lifecycle: 'connecting', speedBps: 0, errorMessage: null }));
     try {
       const [config, sessionInfo] = await Promise.all([
@@ -612,6 +621,16 @@ export function useRecipientSession(sessionId: string) {
                   : 'The sender ended this transfer session or went offline.',
             }));
           } else if (signal.type === 'error') {
+            if (
+              signal.code === 'unauthorized' ||
+              signal.code === 'invalid_token' ||
+              signal.code === 'not_found' ||
+              signal.code === 'expired' ||
+              signal.code === 'session_full'
+            ) {
+              endedBySenderRef.current = true;
+              signallingRef.current?.close();
+            }
             setState((prev) => ({
               ...prev,
               lifecycle: 'failed',
@@ -635,6 +654,7 @@ export function useRecipientSession(sessionId: string) {
       signalClient.send({
         type: 'join_recipient',
         session_id: sessionId,
+        recipient_token: recipientToken,
       });
     } catch (err) {
       if (!endedBySenderRef.current && reconnectAttemptRef.current < 3) {
@@ -650,7 +670,7 @@ export function useRecipientSession(sessionId: string) {
         errorMessage: err instanceof Error ? err.message : 'Unable to join transfer session',
       }));
     }
-  }, [abortAllWriters, handleDataMessage, sendControl, sessionId]);
+  }, [abortAllWriters, handleDataMessage, recipientToken, sendControl, sessionId]);
 
   useEffect(() => {
     purgeExpiredResumeData();

@@ -13,7 +13,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 type ActiveRoute =
   | { kind: 'sender' }
-  | { kind: 'recipient'; sessionId: string }
+  | { kind: 'recipient'; sessionId: string; recipientToken: string }
   | { kind: 'legal'; page: 'privacy' | 'terms' };
 
 function getInitialRoute(): ActiveRoute {
@@ -21,11 +21,16 @@ function getInitialRoute(): ActiveRoute {
   if (path === '/privacy' || path === '/terms') {
     return { kind: 'legal', page: path === '/privacy' ? 'privacy' : 'terms' };
   }
+  if (path === '/share-target') {
+    return { kind: 'sender' };
+  }
 
   const params = new URLSearchParams(window.location.search);
   const s = params.get('s');
   if (s && s.trim().length > 0) {
-    return { kind: 'recipient', sessionId: s.trim() };
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const recipientToken = (hashParams.get('t') || params.get('t') || '').trim();
+    return { kind: 'recipient', sessionId: s.trim(), recipientToken };
   }
   const p = params.get('p');
   if (p === 'privacy' || p === 'terms') {
@@ -136,7 +141,9 @@ export const App: React.FC = () => {
   const navigateHome = () => {
     const url = new URL(window.location.href);
     url.searchParams.delete('s');
+    url.searchParams.delete('t');
     url.searchParams.delete('p');
+    url.hash = '';
     url.pathname = '/';
     window.history.replaceState({}, '', url.toString());
     setRoute({ kind: 'sender' });
@@ -145,7 +152,9 @@ export const App: React.FC = () => {
   const navigateLegal = (page: 'privacy' | 'terms') => {
     const url = new URL(window.location.href);
     url.searchParams.delete('s');
+    url.searchParams.delete('t');
     url.searchParams.delete('p');
+    url.hash = '';
     url.pathname = `/${page}`;
     window.history.replaceState({}, '', url.toString());
     setRoute({ kind: 'legal', page });
@@ -219,7 +228,11 @@ export const App: React.FC = () => {
       {/* Main Content */}
       <main className="relative z-10 mx-auto w-full max-w-[980px] flex-1 px-4 pb-4 pt-4 sm:px-6 sm:pb-16 sm:pt-10">
         {route.kind === 'recipient' ? (
-          <RecipientView sessionId={route.sessionId} onExitToSender={navigateHome} />
+          <RecipientView
+            sessionId={route.sessionId}
+            recipientToken={route.recipientToken}
+            onExitToSender={navigateHome}
+          />
         ) : route.kind === 'legal' ? (
           <LegalPage
             page={route.page}

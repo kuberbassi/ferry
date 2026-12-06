@@ -613,7 +613,7 @@ export function useSenderSession(
         token: created.sender_token,
       };
 
-      const shareUrl = `${window.location.origin}/?s=${created.session_id}`;
+      const shareUrl = `${window.location.origin}/?s=${created.session_id}#t=${created.recipient_token}`;
 
       const signalClient = new SignallingClient(
         async (signal) => {
@@ -670,9 +670,20 @@ export function useSenderSession(
               recipientConnected: false,
             }));
           } else if (signal.type === 'error') {
+            if (
+              signal.code === 'session_superseded' ||
+              signal.code === 'unauthorized' ||
+              signal.code === 'not_found' ||
+              signal.code === 'expired' ||
+              signal.code === 'invalid_token'
+            ) {
+              cleanupPeer();
+              signallingRef.current?.close();
+            }
             setState((prev) => ({
               ...prev,
               lifecycle: 'failed',
+              recipientConnected: false,
               errorMessage: signal.message,
             }));
           }

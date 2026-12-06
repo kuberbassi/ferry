@@ -5,7 +5,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         ConnectInfo, Path, State,
     },
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::IntoResponse,
     routing::{delete, get, post},
@@ -23,7 +23,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 use tower_http::{
-    cors::CorsLayer,
+    cors::{AllowOrigin, Any, CorsLayer},
     services::{ServeDir, ServeFile},
 };
 use tracing::{info, warn};
@@ -116,7 +116,7 @@ async fn main() {
 
     let app = app
         .layer(middleware::from_fn(security_headers_middleware))
-        .layer(CorsLayer::permissive())
+        .layer(build_cors_layer())
         .with_state(state);
 
     let port: u16 = std::env::var("PORT")
@@ -138,6 +138,44 @@ async fn main() {
     .expect("Server error");
 }
 
+fn build_cors_layer() -> CorsLayer {
+    let base = CorsLayer::new()
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            HeaderName::from_static("x-sender-token"),
+        ]);
+
+    if let Ok(raw) = std::env::var("ALLOWED_ORIGINS") {
+        let trimmed = raw.trim();
+        if trimmed == "*" {
+            return base.allow_origin(Any);
+        }
+        let origins: Vec<HeaderValue> = trimmed
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| HeaderValue::from_str(s).ok())
+            .collect();
+        if !origins.is_empty() {
+            return base.allow_origin(AllowOrigin::list(origins));
+        }
+    }
+
+    let default_origins = [
+        "https://ferry.kuberbassi.com",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:8787",
+        "http://127.0.0.1:8787",
+    ]
+    .into_iter()
+    .filter_map(|s| HeaderValue::from_str(s).ok())
+    .collect::<Vec<_>>();
+
+    base.allow_origin(AllowOrigin::list(default_origins))
+}
+
 fn load_ice_servers_from_env() -> Vec<IceServerConfig> {
     let mut servers = vec![IceServerConfig {
         urls: vec![
@@ -150,12 +188,25 @@ fn load_ice_servers_from_env() -> Vec<IceServerConfig> {
     }];
 
     if let Ok(turn_url) = std::env::var("TURN_URL") {
-        let turn_url = turn_url.trim().to_string();
-        if !turn_url.is_empty() {
+        let urls: Vec<String> = turn_url
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !urls.is_empty() {
+            let username = std::env::var("TURN_USERNAME")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let credential = std::env::var("TURN_CREDENTIAL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             servers.push(IceServerConfig {
-                urls: vec![turn_url],
-                username: std::env::var("TURN_USERNAME").ok(),
-                credential: std::env::var("TURN_CREDENTIAL").ok(),
+                urls,
+                username,
+                credential,
             });
         }
     }
@@ -189,6 +240,7 @@ async fn security_headers_middleware(
     req: axum::extract::Request,
     next: Next,
 ) -> impl IntoResponse {
+    let is_api = req.uri().path().starts_with("/api/");
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
     headers.insert(
@@ -200,6 +252,12 @@ async fn security_headers_middleware(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
+    if is_api {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        );
+    }
     res
 }
 
@@ -261,6 +319,16 @@ async fn get_session_handler(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
+    if !is_valid_token_format(&id, 12, 32) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                code: "not_found".to_string(),
+                message: "Session not found or has expired.".to_string(),
+            }),
+        )
+            .into_response();
+    }
     match state.store.get_public_info(&id).await {
         Some(info) => (StatusCode::OK, Json(info)).into_response(),
         None => (
@@ -279,6 +347,16 @@ async fn delete_session_handler(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
+    if !is_valid_token_format(&id, 12, 32) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                code: "not_found".to_string(),
+                message: "Session not found.".to_string(),
+            }),
+        )
+            .into_response();
+    }
     let token = headers
         .get("x-sender-token")
         .and_then(|v| v.to_str().ok())
@@ -313,7 +391,7 @@ async fn ws_handler(
 }
 
 enum PeerRole {
-    Sender { session_id: String },
+    Sender { session_id: String, conn_id: u64 },
     Recipient { session_id: String, recipient_id: String },
 }
 
@@ -404,8 +482,11 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
                     .join_sender(&session_id, &sender_token, tx.clone())
                     .await
                 {
-                    Ok(()) => {
-                        role = Some(PeerRole::Sender { session_id });
+                    Ok(conn_id) => {
+                        role = Some(PeerRole::Sender {
+                            session_id,
+                            conn_id,
+                        });
                     }
                     Err((code, message)) => {
                         let _ = tx.send(ServerSignal::Error {
@@ -416,11 +497,27 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
                     }
                 }
             }
-            ClientSignal::JoinRecipient { session_id } => {
+            ClientSignal::JoinRecipient {
+                session_id,
+                recipient_token,
+            } => {
                 if role.is_some() {
                     continue;
                 }
-                match state.store.join_recipient(&session_id, tx.clone()).await {
+                if !is_valid_token_format(&session_id, 12, 32)
+                    || !is_valid_token_format(&recipient_token, 16, 48)
+                {
+                    let _ = tx.send(ServerSignal::Error {
+                        code: "invalid_token".to_string(),
+                        message: "Invalid session or access token format.".to_string(),
+                    });
+                    break;
+                }
+                match state
+                    .store
+                    .join_recipient(&session_id, &recipient_token, tx.clone())
+                    .await
+                {
                     Ok(recipient_id) => {
                         role = Some(PeerRole::Recipient {
                             session_id,
@@ -437,12 +534,16 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
                 }
             }
             ClientSignal::Offer { sdp, recipient_id } => match &role {
-                Some(PeerRole::Sender { session_id }) => {
+                Some(PeerRole::Sender {
+                    session_id,
+                    conn_id,
+                }) => {
                     let rid = recipient_id.clone().unwrap_or_default();
                     state
                         .store
                         .relay_from_sender(
                             session_id,
+                            *conn_id,
                             recipient_id.as_deref(),
                             ServerSignal::Offer {
                                 sdp,
@@ -469,12 +570,16 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
                 None => {}
             },
             ClientSignal::Answer { sdp, recipient_id } => match &role {
-                Some(PeerRole::Sender { session_id }) => {
+                Some(PeerRole::Sender {
+                    session_id,
+                    conn_id,
+                }) => {
                     let rid = recipient_id.clone().unwrap_or_default();
                     state
                         .store
                         .relay_from_sender(
                             session_id,
+                            *conn_id,
                             recipient_id.as_deref(),
                             ServerSignal::Answer {
                                 sdp,
@@ -504,12 +609,16 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
                 candidate,
                 recipient_id,
             } => match &role {
-                Some(PeerRole::Sender { session_id }) => {
+                Some(PeerRole::Sender {
+                    session_id,
+                    conn_id,
+                }) => {
                     let rid = recipient_id.clone().unwrap_or_default();
                     state
                         .store
                         .relay_from_sender(
                             session_id,
+                            *conn_id,
                             recipient_id.as_deref(),
                             ServerSignal::IceCandidate {
                                 candidate,
@@ -536,21 +645,32 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
                 None => {}
             },
             ClientSignal::StatusUpdate { state: new_state } => {
-                if let Some(PeerRole::Sender { session_id }) = &role {
-                    state.store.update_state(session_id, new_state).await;
+                if let Some(PeerRole::Sender {
+                    session_id,
+                    conn_id,
+                }) = &role
+                {
+                    state.store.update_state(session_id, *conn_id, new_state).await;
                 }
             }
         }
     }
 
     match role {
-        Some(PeerRole::Sender { session_id }) => {
-            state.store.disconnect_sender(&session_id).await;
-            let store_clone = state.store.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(15)).await;
-                store_clone.cleanup_sender_if_offline(&session_id).await;
-            });
+        Some(PeerRole::Sender {
+            session_id,
+            conn_id,
+        }) => {
+            if let Some(disconnect_seq) = state.store.disconnect_sender(&session_id, conn_id).await
+            {
+                let store_clone = state.store.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    store_clone
+                        .cleanup_sender_if_offline(&session_id, disconnect_seq)
+                        .await;
+                });
+            }
         }
         Some(PeerRole::Recipient {
             session_id,
@@ -565,4 +685,67 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
     }
 
     writer_task.abort();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn send_raw_http(addr: SocketAddr, req: &str) -> String {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    #[tokio::test]
+    async fn api_responses_set_security_and_no_store_headers() {
+        let state = AppState {
+            store: SessionStore::new(),
+            ice_servers: load_ice_servers_from_env(),
+        };
+        let app = Router::new()
+            .route("/api/config", get(config_handler))
+            .route("/api/sessions/{id}", get(get_session_handler))
+            .layer(middleware::from_fn(security_headers_middleware))
+            .layer(build_cors_layer())
+            .with_state(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let evil_res = send_raw_http(
+            addr,
+            "GET /api/config HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example.com\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let evil_lower = evil_res.to_ascii_lowercase();
+        assert!(evil_lower.starts_with("http/1.1 200 ok"));
+        assert!(evil_lower.contains("cache-control: no-store"));
+        assert!(evil_lower.contains("x-content-type-options: nosniff"));
+        assert!(evil_lower.contains("x-frame-options: deny"));
+        assert!(!evil_lower.contains("access-control-allow-origin:"));
+
+        let allowed_res = send_raw_http(
+            addr,
+            "GET /api/config HTTP/1.1\r\nHost: localhost\r\nOrigin: https://ferry.kuberbassi.com\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let allowed_lower = allowed_res.to_ascii_lowercase();
+        assert!(allowed_lower.contains("access-control-allow-origin: https://ferry.kuberbassi.com"));
+
+        let bad_id_res = send_raw_http(
+            addr,
+            "GET /api/sessions/bad HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(bad_id_res.to_ascii_lowercase().starts_with("http/1.1 404"));
+
+        server_handle.abort();
+    }
 }
