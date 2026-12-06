@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ferry-shell-v4';
+const CACHE_NAME = 'ferry-shell-v5';
 const SHARE_DB_NAME = 'ferry-share-target';
 const SHARE_STORE_NAME = 'pending';
 
@@ -78,6 +78,14 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
+
+  // Ignore non-HTTP(S) schemes (e.g. chrome-extension://) and cross-origin requests
+  if (
+    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+    url.origin !== self.location.origin
+  ) {
+    return;
+  }
 
   // Handle Web Share Target POST from mobile OS share sheet (Android PWA)
   if (url.pathname === '/share-target' && event.request.method === 'POST') {

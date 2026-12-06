@@ -240,7 +240,7 @@ export const App: React.FC = () => {
       </header>
 
       {/* Main Content */}
-      <main className="relative z-10 mx-auto w-full max-w-[980px] flex-1 px-4 pb-4 pt-4 sm:px-6 sm:pb-16 sm:pt-10">
+      <main className="relative z-10 mx-auto w-full max-w-[980px] flex-1 px-4 pb-6 pt-7 sm:px-6 sm:pb-16 sm:pt-12">
         {route.kind === 'recipient' ? (
           <RecipientView
             sessionId={route.sessionId}
@@ -259,7 +259,7 @@ export const App: React.FC = () => {
       </main>
 
       {/* Clean Apple-style Footer */}
-      <footer className="relative z-10 mx-auto flex w-full max-w-[980px] flex-col items-center justify-between gap-3 border-t border-black/[0.06] px-4 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-[12px] text-[#7a7a7a] sm:flex-row sm:px-6 sm:py-6 dark:border-white/[0.08] dark:text-[#cccccc]/70">
+      <footer className="relative z-10 mx-auto flex w-full max-w-[980px] flex-col items-center justify-between gap-2.5 border-t border-black/[0.06] px-4 py-3.5 pb-[max(0.85rem,env(safe-area-inset-bottom))] text-[12px] text-[#7a7a7a] sm:flex-row sm:gap-3 sm:px-6 sm:py-6 dark:border-white/[0.08] dark:text-[#cccccc]/70">
         <div className="flex flex-wrap items-center justify-center gap-1.5 text-center sm:justify-start sm:text-left">
           <span className="font-medium text-[#1d1d1f]/80 dark:text-white/85">Ferry</span>
           <span aria-hidden="true">·</span>
@@ -277,37 +277,35 @@ export const App: React.FC = () => {
           </a>
         </div>
 
-        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 sm:justify-end sm:gap-x-5">
-          <div className="flex items-center gap-4">
-            <button
-              type="button"
-              onClick={() => navigateLegal('privacy')}
-              className="cursor-pointer transition-colors hover:text-[#1d1d1f] dark:hover:text-white"
-            >
-              Privacy
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateLegal('terms')}
-              className="cursor-pointer transition-colors hover:text-[#1d1d1f] dark:hover:text-white"
-            >
-              Terms
-            </button>
-          </div>
+        <div className="flex items-center justify-center gap-3.5 sm:justify-end sm:gap-5">
+          <button
+            type="button"
+            onClick={() => navigateLegal('privacy')}
+            className="cursor-pointer transition-colors hover:text-[#1d1d1f] dark:hover:text-white"
+          >
+            Privacy
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateLegal('terms')}
+            className="cursor-pointer transition-colors hover:text-[#1d1d1f] dark:hover:text-white"
+          >
+            Terms
+          </button>
 
           <span
             aria-hidden="true"
-            className="hidden h-3 w-px bg-black/[0.1] sm:inline-block dark:bg-white/[0.15]"
+            className="h-3 w-px bg-black/[0.1] dark:bg-white/[0.15]"
           />
 
-          <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-4">
             <a
               href="https://github.com/kuberbassi/ferry"
               target="_blank"
               rel="noopener noreferrer"
               aria-label="Ferry on GitHub"
               title="GitHub"
-              className="inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 transition-colors hover:text-[#1d1d1f] dark:hover:text-white"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.04] transition-colors hover:bg-black/[0.08] hover:text-[#1d1d1f] sm:h-auto sm:w-auto sm:gap-1.5 sm:bg-transparent sm:px-1.5 sm:py-0.5 sm:hover:bg-transparent dark:bg-white/[0.07] dark:hover:bg-white/[0.14] dark:hover:text-white sm:dark:bg-transparent sm:dark:hover:bg-transparent"
             >
               <svg
                 viewBox="0 0 24 24"
@@ -321,17 +319,17 @@ export const App: React.FC = () => {
                   d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"
                 />
               </svg>
-              <span>GitHub</span>
+              <span className="hidden sm:inline">GitHub</span>
             </a>
 
             <a
               href="mailto:me@kuberbassi.com"
               aria-label="Email me@kuberbassi.com"
               title="me@kuberbassi.com"
-              className="inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 transition-colors hover:text-[#1d1d1f] dark:hover:text-white"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.04] transition-colors hover:bg-black/[0.08] hover:text-[#1d1d1f] sm:h-auto sm:w-auto sm:gap-1.5 sm:bg-transparent sm:px-1.5 sm:py-0.5 sm:hover:bg-transparent dark:bg-white/[0.07] dark:hover:bg-white/[0.14] dark:hover:text-white sm:dark:bg-transparent sm:dark:hover:bg-transparent"
             >
               <Mail className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>me@kuberbassi.com</span>
+              <span className="hidden sm:inline">me@kuberbassi.com</span>
             </a>
           </div>
         </div>
