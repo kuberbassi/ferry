@@ -87,7 +87,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Handle Web Share Target POST from mobile OS share sheet (Android PWA)
+  // Handle Web Share Target POST from the OS share sheet (installed Android/Windows PWA)
   if (url.pathname === '/share-target' && event.request.method === 'POST') {
     event.respondWith(
       (async () => {

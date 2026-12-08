@@ -15,7 +15,7 @@ Ferry (https://ferry.kuberbassi.com) is an open-source, browser-based peer-to-pe
 
 ## How It Works
 
-1. **File Selection & Mobile Share Target:** The sender selects files or drops folders into the browser. On Android, when installed as a PWA (`manifest.webmanifest` `share_target`), Ferry also appears in the OS Share sheet and queues shared files or links locally via the service worker and `IndexedDB`. Files stay local on the sender's device.
+1. **File Selection & Share Target:** The sender selects files or drops folders into the browser. When installed as a PWA, Ferry can appear in the Android share sheet and Windows share sheet (install with Microsoft Edge on Windows). Shared files and links are queued locally via the service worker and `IndexedDB`. Files stay local on the sender's device.
 2. **Temporary Session & Access Tokens:** A lightweight Rust + Axum WebSocket signalling service creates a high-entropy `session_id` alongside separate `sender_token` and `recipient_token` secrets in memory. The recipient key is embedded in the URL `#fragment` (`/?s=<id>#t=<recipient_token>`), keeping it out of HTTP server logs and `Referer` headers.
 3. **Peer-to-Peer Connection:** When the recipient scans the QR code or opens the share link, the browsers authenticate over `/ws` and exchange WebRTC SDP offers/answers and ICE candidates. Connection-ID tracking prevents stale reconnect disconnects from dropping active sessions.
 4. **Encrypted Streaming:** File data streams directly between browsers over a WebRTC `RTCDataChannel` (DTLS/SCTP encrypted) in 64 KB frames with 2 MB disk read-ahead batching, 8 MB backpressure ceiling, and up to 3 concurrent file workers.

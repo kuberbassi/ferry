@@ -12,7 +12,7 @@ Ferry is a temporary, no-account web app and installable PWA for sending large f
 
 ## Core Pages
 
-- [Home](https://ferry.kuberbassi.com/): Select files or folders (or share into the installed Android PWA via the system Share menu), create a temporary session, and share via QR code or link.
+- [Home](https://ferry.kuberbassi.com/): Select files or folders (or share into the installed Android or Windows PWA via the system Share menu; install with Microsoft Edge on Windows), create a temporary session, and share via QR code or link.
 - [Privacy Policy](https://ferry.kuberbassi.com/privacy): Explains zero permanent file storage, temporary signalling metadata, URL-fragment access keys, on-device IndexedDB resume/share handoff, and TURN relay handling.
 - [Terms of Use](https://ferry.kuberbassi.com/terms): Explains sender availability requirements, browser constraints, and integrity verification.
 - [Full Documentation](https://ferry.kuberbassi.com/llms-full.txt): Complete technical and architectural reference.

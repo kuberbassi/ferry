@@ -83,7 +83,7 @@ export const SenderView: React.FC = () => {
     activeExpiry.ttl
   );
 
-  // Pull in any files or links shared into the installed Ferry PWA via the mobile share sheet
+  // Pull in files or links shared into the installed Ferry PWA via the OS share sheet
   useEffect(() => {
     let active = true;
 

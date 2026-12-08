@@ -21,7 +21,7 @@ Sender Browser  ── WebRTC DataChannel (DTLS) ──▶  Recipient Browser
 ### Features
 
 - **Direct P2P Streaming:** End-to-end DTLS-encrypted WebRTC DataChannel transfers with SHA-256 verification and automatic resume.
-- **Installable PWA & Mobile Share Sheet:** Includes Web Share Target support (`manifest.webmanifest` + `sw.js`) so installed Android PWAs appear in the system Share menu.
+- **Installable PWA & System Share Sheet:** Includes Web Share Target support (`manifest.webmanifest` + `sw.js`) so installed Android PWAs and Windows PWAs appear in the system Share menu. On Windows, install Ferry from Microsoft Edge (`…` → **Apps** → **Install Ferry**) and share a supported file from File Explorer. Ferry opens with the file queued for transfer. Windows share-target support depends on Edge and the Windows share sheet; a normal browser tab is not registered.
 - **Ephemeral & Token-Gated:** Separate in-memory `sender_token` and `recipient_token` (passed via URL `#t=` fragment), `no-store` API headers, and configurable CORS.
 
 ### Stack
