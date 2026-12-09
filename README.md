@@ -58,3 +58,6 @@ cd web && npm install && npm run dev
 ### Deploy
 
 Single-container build via `Dockerfile` (serves frontend + `/api` + `/ws` on `PORT=8787`).
+
+
+Copyright © 2026 Kuber Bassi. Original project source code is licensed under the [GNU Affero General Public License v3.0 only](LICENSE). Third-party components and assets retain their own licenses and notices.

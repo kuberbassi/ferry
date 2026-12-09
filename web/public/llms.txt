@@ -8,7 +8,7 @@ Ferry is a temporary, no-account web app and installable PWA for sending large f
 - Creator: Kuber Bassi (https://kuberbassi.com)
 - Contact: me@kuberbassi.com
 - Source Code: https://github.com/kuberbassi/ferry
-- License: MIT
+- License: AGPL-3.0-only
 
 ## Core Pages
 

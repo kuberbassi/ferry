@@ -11,7 +11,7 @@ Ferry (https://ferry.kuberbassi.com) is an open-source, browser-based peer-to-pe
 - **Contact:** me@kuberbassi.com
 - **GitHub Profile:** https://github.com/kuberbassi
 - **Repository:** https://github.com/kuberbassi/ferry
-- **License:** MIT
+- **License:** AGPL-3.0-only
 
 ## How It Works
 
