@@ -234,3 +234,8 @@ a.liquid-glass-pill:hover {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(142, 142, 147, 0.5);
 }
+
+/* Keep transfer controls visually calm in both themes. */
+.aurora-backdrop, .dark .aurora-backdrop { background: none; }
+.liquid-btn-primary { background: #0066cc; box-shadow: none; }
+.liquid-btn-primary:hover { background: #005bb5; box-shadow: none; }

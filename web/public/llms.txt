@@ -1,8 +1,8 @@
 # Ferry
 
-> Big files. One scan. Zero storage. Direct browser-to-browser peer-to-peer file transfer.
+> Big files. One scan. Zero storage. Browser-to-browser WebRTC file transfer, with optional TURN relay.
 
-Ferry is a temporary, no-account web app and installable PWA for sending large files, multi-file collections, and folders directly between browsers over encrypted WebRTC data channels.
+Ferry is a temporary, no-account web app and installable PWA for sending large files, multi-file collections, and folders between browsers over encrypted WebRTC data channels, with an optional TURN relay.
 
 - Website: https://ferry.kuberbassi.com
 - Creator: Kuber Bassi (https://kuberbassi.com)

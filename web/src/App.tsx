@@ -114,7 +114,7 @@ export const App: React.FC = () => {
         ? 'Learn how Ferry handles your files, connection metadata, and temporary sessions.'
         : page === 'terms'
           ? 'Review the practical expectations, limitations, and responsibilities when using Ferry.'
-          : 'Big files. One scan. Zero storage. Send files or folders directly between devices.';
+          : 'Send files between browsers over WebRTC, with Rust signalling, integrity checks and optional TURN relay support.';
     const canonicalPath = page ? `/${page}` : '/';
     const canonicalUrl = new URL(canonicalPath, window.location.origin).toString();
 

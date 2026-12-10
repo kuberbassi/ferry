@@ -343,12 +343,12 @@ export const SenderView: React.FC = () => {
             <h1 className="apple-hero-title text-[30px] font-semibold text-[#1d1d1f] sm:text-[56px] dark:text-white">
               Big files. One scan.
               <br />
-              <span className="bg-gradient-to-r from-[#0066cc] via-[#2997ff] to-[#38BDF8] bg-clip-text text-transparent">
+              <span className="text-[#0066cc] dark:text-[#64b5ff]">
                 Zero storage.
               </span>
             </h1>
             <p className="apple-body mx-auto mt-2 max-w-md text-[14px] font-normal text-[#7a7a7a] sm:mt-4 sm:text-[17px] dark:text-[#cccccc]/80">
-              Send files or folders straight to another device. Keep this tab open until they finish.
+              Send files or folders between browsers. A relay may be used when a direct connection is unavailable.
             </p>
           </div>
 

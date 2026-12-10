@@ -9,20 +9,34 @@
 
 ---
 
-Direct browser-to-browser file transfer. Pick files or a folder, scan the QR, keep the tab open.
+Ferry transfers files and folders between browsers using WebRTC data channels. A Rust/Axum signalling service coordinates the connection; it does not receive or store the transferred file contents. Depending on the network, WebRTC may connect peers directly or use a configured TURN relay.
 
+```mermaid
+sequenceDiagram
+    participant S as Sender browser
+    participant API as Rust/Axum signalling
+    participant R as Recipient browser
+    S->>API: Create session and sender/recipient tokens
+    S->>R: Share link or QR with recipient token in fragment
+    R->>API: Authenticate and join
+    S->>API: Send offer and ICE candidates
+    API->>R: Forward signalling messages
+    R->>API: Send answer and ICE candidates
+    API->>S: Forward signalling messages
+    S->>R: WebRTC data channel (direct or TURN-relayed)
+    R-->>S: Progress, SHA-256 result and acknowledgements
 ```
-Sender Browser  ── WebRTC DataChannel (DTLS) ──▶  Recipient Browser
-      │                                                   │
-      └─────────── Rust + Axum WebSocket ─────────────────┘
-                    (signalling only, 0 storage)
-```
 
-### Features
+### Connection, transfer and recovery
 
-- **Direct P2P Streaming:** End-to-end DTLS-encrypted WebRTC DataChannel transfers with SHA-256 verification and automatic resume.
-- **Installable PWA & System Share Sheet:** Includes Web Share Target support (`manifest.webmanifest` + `sw.js`) so installed Android PWAs and Windows PWAs appear in the system Share menu. On Windows, install Ferry from Microsoft Edge (`…` → **Apps** → **Install Ferry**) and share a supported file from File Explorer. Ferry opens with the file queued for transfer. Windows share-target support depends on Edge and the Windows share sheet; a normal browser tab is not registered.
-- **Ephemeral & Token-Gated:** Separate in-memory `sender_token` and `recipient_token` (passed via URL `#t=` fragment), `no-store` API headers, and configurable CORS.
+- The signalling service holds temporary session state in memory and exchanges connection messages over WebSockets. File bytes use the DTLS-protected WebRTC data channel, not the signalling server. TURN, if configured, forwards encrypted traffic when a direct route is unavailable; a relay is not guaranteed to be present or reachable.
+- The sender reads files in batches, sends framed chunks with backpressure, and queues up to three file streams at a time. Both sides show progress. The receiver compares its incremental SHA-256 and byte count with the sender's final values; a mismatch is shown as a failure, not a verified transfer.
+- On interruption, the receiver can retain temporary blocks and acknowledged offsets in local IndexedDB and request a resume after reconnection. The sender tab and the session must remain available. Browser storage limits, private mode and network conditions can prevent recovery. Folder-picker writes restart from the beginning when the existing writer cannot be resumed; memory-based downloads may use substantial RAM.
+- Separate sender and recipient tokens protect the session. The share link places the recipient token in the URL fragment, which is not sent in the initial HTTP request. Anyone with the complete link can request the selected files while the session is active; treat it as a secret.
+
+### Installed sharing
+
+Install the PWA on a supported Android browser, then choose Ferry from the Android share sheet. On Windows, install Ferry through Microsoft Edge and share a supported file from File Explorer's Share menu. The service worker hands shared files to the app locally. Availability depends on the browser and operating system; ordinary browser tabs are not registered as share targets. The sender must keep Ferry open while files are transferred.
 
 ### Stack
 
