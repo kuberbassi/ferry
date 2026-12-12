@@ -264,8 +264,6 @@ export const App: React.FC = () => {
       {/* Clean Apple-style Footer */}
       <footer className="relative z-10 mx-auto flex w-full max-w-[980px] flex-col items-center justify-between gap-2.5 border-t border-black/[0.06] px-4 py-3.5 pb-[max(0.85rem,env(safe-area-inset-bottom))] text-[12px] text-[#7a7a7a] sm:flex-row sm:gap-3 sm:px-6 sm:py-6 dark:border-white/[0.08] dark:text-[#cccccc]/70">
         <div className="flex flex-wrap items-center justify-center gap-1.5 text-center sm:justify-start sm:text-left">
-          <span className="font-medium text-[#1d1d1f]/80 dark:text-white/85">Ferry</span>
-          <span aria-hidden="true">·</span>
           <span className="inline-flex items-center gap-1">
             <Copyright className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{getCopyrightYears()}</span>
