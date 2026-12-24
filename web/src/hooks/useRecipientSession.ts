@@ -55,6 +55,68 @@ interface IncomingFileWriter {
   nextBlockIdx: number;
   chunks: BlobPart[];
   writable: FileSystemWritableFileStream | null;
+  opfsHandle: FileSystemFileHandle | null;
+  opfsDir: FileSystemDirectoryHandle | null;
+  opfsName: string | null;
+}
+
+const OPFS_TEMP_DIR = 'ferry-downloads';
+
+async function openOpfsWriter(
+  sessionId: string,
+  fileId: string
+): Promise<{
+  writable: FileSystemWritableFileStream;
+  handle: FileSystemFileHandle;
+  dir: FileSystemDirectoryHandle;
+  name: string;
+} | null> {
+  try {
+    if (!('storage' in navigator) || typeof navigator.storage.getDirectory !== 'function') {
+      return null;
+    }
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle(OPFS_TEMP_DIR, { create: true });
+    const safeName = `${sessionId.slice(0, 8)}_${fileId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)}_${Date.now()}.part`;
+    const handle = await dir.getFileHandle(safeName, { create: true });
+    if (typeof handle.createWritable !== 'function') {
+      await dir.removeEntry(safeName).catch(() => {});
+      return null;
+    }
+    const writable = await handle.createWritable();
+    return { writable, handle, dir, name: safeName };
+  } catch {
+    return null;
+  }
+}
+
+async function cleanupOpfsEntry(
+  dir: FileSystemDirectoryHandle | null,
+  name: string | null
+): Promise<void> {
+  if (!dir || !name) return;
+  try {
+    await dir.removeEntry(name);
+  } catch {
+    // Ignore already-deleted entries
+  }
+}
+
+async function purgeStaleOpfsTempFiles(): Promise<void> {
+  try {
+    if (!('storage' in navigator) || typeof navigator.storage.getDirectory !== 'function') {
+      return;
+    }
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle(OPFS_TEMP_DIR, { create: false });
+    const iter = (dir as unknown as { keys?: () => AsyncIterable<string> }).keys;
+    if (typeof iter !== 'function') return;
+    for await (const key of iter.call(dir)) {
+      await dir.removeEntry(key).catch(() => {});
+    }
+  } catch {
+    // Directory does not exist yet or OPFS unsupported
+  }
 }
 
 export interface RecipientSessionState {
@@ -130,20 +192,27 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
       if (writer.writable) {
         writer.writable.abort().catch(() => {});
       }
+      if (writer.opfsDir && writer.opfsName) {
+        cleanupOpfsEntry(writer.opfsDir, writer.opfsName);
+      }
     }
     writersRef.current.clear();
   }, []);
 
-  const triggerBlobDownload = (meta: TransferFile, chunks: BlobPart[]) => {
-    const blob = new Blob(chunks, { type: meta.mimeType || 'application/octet-stream' });
-    const url = URL.createObjectURL(blob);
+  const triggerFileDownload = (meta: TransferFile, blobOrFile: Blob) => {
+    const url = URL.createObjectURL(blobOrFile);
     const a = document.createElement('a');
     a.href = url;
     a.download = meta.name;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+
+  const triggerBlobDownload = (meta: TransferFile, chunks: BlobPart[]) => {
+    const blob = new Blob(chunks, { type: meta.mimeType || 'application/octet-stream' });
+    triggerFileDownload(meta, blob);
   };
 
   const openDirectoryWritable = async (
@@ -222,6 +291,22 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
         const closeStart = performance.now();
         await writer.writable.close();
         diskIoWaitMsRef.current += performance.now() - closeStart;
+        if (writer.opfsHandle) {
+          if (matches) {
+            const diskFile = await writer.opfsHandle.getFile();
+            const typedFile =
+              writer.meta.mimeType && diskFile.type !== writer.meta.mimeType
+                ? new File([diskFile], writer.meta.name, { type: writer.meta.mimeType })
+                : diskFile;
+            triggerFileDownload(writer.meta, typedFile);
+            const { opfsDir, opfsName } = writer;
+            window.setTimeout(() => {
+              cleanupOpfsEntry(opfsDir, opfsName);
+            }, 65_000);
+          } else {
+            await cleanupOpfsEntry(writer.opfsDir, writer.opfsName);
+          }
+        }
       } else if (matches) {
         triggerBlobDownload(writer.meta, fullChunks);
       }
@@ -315,30 +400,50 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
           }
 
           let writable: FileSystemWritableFileStream | null = null;
+          let opfsHandle: FileSystemFileHandle | null = null;
+          let opfsDir: FileSystemDirectoryHandle | null = null;
+          let opfsName: string | null = null;
+
           if (dirHandleRef.current) {
             writable = await openDirectoryWritable(dirHandleRef.current, meta.relativePath);
-          } else if (meta.size > SAFE_IN_MEMORY_LIMIT_BYTES) {
-            sendControl({
-              v: PROTOCOL_VERSION,
-              type: 'file_cancel',
-              fileId: msg.fileId,
-            });
-            setState((prev) => ({
-              ...prev,
-              lifecycle: 'waiting',
-              errorMessage: `“${meta.name}” exceeds the ${Math.round(SAFE_IN_MEMORY_LIMIT_BYTES / (1024 * 1024))} MB safe in-memory browser limit. Use “Save to Folder” in a Chromium desktop browser to stream directly to disk.`,
-              fileProgress: {
-                ...prev.fileProgress,
-                [msg.fileId]: {
-                  fileId: msg.fileId,
-                  bytesTransferred: 0,
-                  totalBytes: meta.size,
-                  status: 'failed',
-                  error: 'Use Save to Folder for large files.',
+          } else {
+            // Stream directly to browser Origin Private File System (OPFS) when available
+            // so mobile browsers (Android Chrome/Brave, Firefox, Safari) can receive
+            // multi-GB files without blowing RAM.
+            const shouldPreferOpfs = meta.size > 64 * 1024 * 1024;
+            if (shouldPreferOpfs) {
+              const opfs = await openOpfsWriter(sessionId, msg.fileId);
+              if (opfs) {
+                writable = opfs.writable;
+                opfsHandle = opfs.handle;
+                opfsDir = opfs.dir;
+                opfsName = opfs.name;
+              }
+            }
+
+            if (!writable && meta.size > SAFE_IN_MEMORY_LIMIT_BYTES) {
+              sendControl({
+                v: PROTOCOL_VERSION,
+                type: 'file_cancel',
+                fileId: msg.fileId,
+              });
+              setState((prev) => ({
+                ...prev,
+                lifecycle: 'waiting',
+                errorMessage: `This browser does not support streaming disk storage (OPFS) for "${meta.name}" (${Math.round(meta.size / (1024 * 1024))} MB). Try an updated browser or "Save directly to folder" on desktop.`,
+                fileProgress: {
+                  ...prev.fileProgress,
+                  [msg.fileId]: {
+                    fileId: msg.fileId,
+                    bytesTransferred: 0,
+                    totalBytes: meta.size,
+                    status: 'failed',
+                    error: 'Browser disk streaming unavailable for this file size.',
+                  },
                 },
-              },
-            }));
-            return;
+              }));
+              return;
+            }
           }
 
           const startOffset = !writable ? msg.startOffset : 0;
@@ -360,6 +465,9 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
             nextBlockIdx,
             chunks: [],
             writable,
+            opfsHandle,
+            opfsDir,
+            opfsName,
           });
 
           setState((prev) => ({
@@ -395,6 +503,9 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
           const writer = writersRef.current.get(msg.fileId);
           if (writer?.writable) {
             await writer.writable.abort().catch(() => {});
+          }
+          if (writer?.opfsDir && writer?.opfsName) {
+            await cleanupOpfsEntry(writer.opfsDir, writer.opfsName);
           }
           writersRef.current.delete(msg.fileId);
           setState((prev) => ({
@@ -798,6 +909,7 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
 
   useEffect(() => {
     purgeExpiredResumeData();
+    purgeStaleOpfsTempFiles();
     connect();
     return () => {
       if (reconnectTimerRef.current !== null) {
@@ -895,6 +1007,9 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
         writer.chunks = [];
         if (writer.writable) {
           writer.writable.abort().catch(() => {});
+        }
+        if (writer.opfsDir && writer.opfsName) {
+          cleanupOpfsEntry(writer.opfsDir, writer.opfsName);
         }
         writersRef.current.delete(fileId);
       }
