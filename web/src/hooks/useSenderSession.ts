@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import {
+  ACK_WAIT_TIMEOUT_MS,
   BUFFERED_LOW_THRESHOLD,
   CHUNK_SIZE,
   ConnectionMode,
@@ -10,9 +11,13 @@ import {
   encodeChunkFrame,
   ExpiryPolicy,
   FileProgressState,
+  IN_FLIGHT_WINDOW_STEP_BYTES,
   INITIAL_IN_FLIGHT_WINDOW_BYTES,
   MAX_BUFFERED_AMOUNT,
   MAX_CONCURRENT_FILES,
+  MAX_IN_FLIGHT_WINDOW_BYTES,
+  MIN_IN_FLIGHT_WINDOW_BYTES,
+  PREFERRED_SCTP_CHUNK_SIZE,
   PROTOCOL_VERSION,
   RouteDiagnostics,
   SessionLifecycle,
@@ -111,6 +116,9 @@ export function useSenderSession(
   const ackWaitersRef = useRef<Set<() => void>>(new Set());
   const hasReceivedAnyAckRef = useRef(false);
   const inFlightBytesRef = useRef(0);
+  const inFlightWindowRef = useRef(INITIAL_IN_FLIGHT_WINDOW_BYTES);
+  const negotiatedChunkSizeRef = useRef(CHUNK_SIZE);
+  const lastAckTsRef = useRef(0);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const activeStreamGenRef = useRef<Map<string, number>>(new Map());
   const backpressureWaitMsRef = useRef(0);
@@ -170,6 +178,8 @@ export function useSenderSession(
     ackedBytesRef.current.clear();
     hasReceivedAnyAckRef.current = false;
     inFlightBytesRef.current = 0;
+    inFlightWindowRef.current = INITIAL_IN_FLIGHT_WINDOW_BYTES;
+    lastAckTsRef.current = 0;
     for (const wake of ackWaitersRef.current) wake();
     ackWaitersRef.current.clear();
   }, []);
@@ -193,7 +203,8 @@ export function useSenderSession(
   const waitForInFlightWindow = (
     dc: RTCDataChannel,
     fileId: string,
-    sentBytes: number
+    sentBytes: number,
+    myGen: number
   ): Promise<void> => {
     // Only pace once the receiver has started sending chunk_acks (prevents stalling
     // on tiny files or legacy receivers that don't emit chunk_ack).
@@ -203,21 +214,36 @@ export function useSenderSession(
     const acked = ackedBytesRef.current.get(fileId) ?? 0;
     const inFlight = Math.max(0, sentBytes - acked);
     inFlightBytesRef.current = inFlight;
-    if (inFlight <= INITIAL_IN_FLIGHT_WINDOW_BYTES) {
+    if (inFlight <= inFlightWindowRef.current) {
       return Promise.resolve();
     }
     const waitStart = performance.now();
     return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        backpressureWaitMsRef.current += performance.now() - waitStart;
+        ackWaitersRef.current.delete(wake);
+        resolve();
+      };
       const wake = () => {
         const curAcked = ackedBytesRef.current.get(fileId) ?? 0;
         const curInFlight = Math.max(0, sentBytes - curAcked);
         inFlightBytesRef.current = curInFlight;
-        if (dc.readyState !== 'open' || curInFlight <= INITIAL_IN_FLIGHT_WINDOW_BYTES / 2) {
-          backpressureWaitMsRef.current += performance.now() - waitStart;
-          ackWaitersRef.current.delete(wake);
-          resolve();
+        const cancelled = cancelledFilesRef.current.has(fileId);
+        const superseded = activeStreamGenRef.current.get(fileId) !== myGen;
+        if (
+          dc.readyState !== 'open' ||
+          cancelled ||
+          superseded ||
+          curInFlight <= inFlightWindowRef.current / 2
+        ) {
+          finish();
         }
       };
+      const timer = window.setTimeout(finish, ACK_WAIT_TIMEOUT_MS);
       ackWaitersRef.current.add(wake);
     });
   };
@@ -267,10 +293,13 @@ export function useSenderSession(
       const file = item.file;
       const startOffset = Math.max(0, Math.min(req.startOffset, file.size));
       const maxSctp = pcRef.current?.sctp?.maxMessageSize;
+      // Negotiate up to 128 KB SCTP payload when supported (halves frame overhead vs 64 KB)
+      // while always respecting a smaller negotiated pc.sctp.maxMessageSize.
       const effectiveChunkSize =
         maxSctp && maxSctp > 16384
-          ? Math.min(CHUNK_SIZE, Math.max(16384, maxSctp - 64))
+          ? Math.min(PREFERRED_SCTP_CHUNK_SIZE, Math.max(16384, maxSctp - 64))
           : CHUNK_SIZE;
+      negotiatedChunkSizeRef.current = effectiveChunkSize;
 
       setState((prev) => ({
         ...prev,
@@ -314,7 +343,14 @@ export function useSenderSession(
       let offset = startOffset;
       let lastUiUpdate = performance.now();
 
-      while (offset < file.size) {
+      // Bounded double buffering: kick off the first 4 MB read immediately,
+      // and prefetch the next 4 MB batch WHILE the current batch is hashing & sending.
+      let pendingRead: Promise<ArrayBuffer> | null =
+        offset < file.size
+          ? file.slice(offset, Math.min(offset + DISK_READ_SIZE, file.size)).arrayBuffer()
+          : null;
+
+      while (offset < file.size && pendingRead) {
         if (!dcRef.current || dcRef.current.readyState !== 'open') {
           throw new Error('Data channel closed during transfer');
         }
@@ -344,11 +380,17 @@ export function useSenderSession(
           return;
         }
 
-        // Read a 4 MB batch from disk in one async call, then frame into SCTP-safe chunks
         const batchEnd = Math.min(offset + DISK_READ_SIZE, file.size);
         const readStart = performance.now();
-        const batchBuf = await file.slice(offset, batchEnd).arrayBuffer();
+        const batchBuf = await pendingRead;
         diskIoWaitMsRef.current += performance.now() - readStart;
+
+        // Overlap next disk read with hashing & DataChannel sending (max 8 MB in flight)
+        pendingRead =
+          batchEnd < file.size
+            ? file.slice(batchEnd, Math.min(batchEnd + DISK_READ_SIZE, file.size)).arrayBuffer()
+            : null;
+
         const batchBytes = new Uint8Array(batchBuf);
         const hashStart = performance.now();
         hasher.update(batchBytes);
@@ -384,7 +426,7 @@ export function useSenderSession(
             return;
           }
 
-          await waitForInFlightWindow(dc, req.fileId, offset + batchPos);
+          await waitForInFlightWindow(dc, req.fileId, offset + batchPos, myGen);
           await waitForBufferDrain(dc);
 
           const chunkEnd = Math.min(batchPos + effectiveChunkSize, batchBytes.byteLength);
@@ -591,6 +633,23 @@ export function useSenderSession(
           lastSampleTsRef.current = now;
           const bufferedAmount = dcRef.current?.bufferedAmount ?? 0;
           const maxMessageSize = pcRef.current?.sctp?.maxMessageSize ?? null;
+
+          // Adaptive 4-32 MB ACK-paced window tuning (AIMD)
+          if (hasReceivedAnyAckRef.current) {
+            const ackAgeMs = lastAckTsRef.current > 0 ? now - lastAckTsRef.current : 0;
+            if (instantAckBps > 0 && inFlightBytesRef.current >= inFlightWindowRef.current * 0.65 && ackAgeMs < 1200) {
+              inFlightWindowRef.current = Math.min(
+                MAX_IN_FLIGHT_WINDOW_BYTES,
+                inFlightWindowRef.current + IN_FLIGHT_WINDOW_STEP_BYTES
+              );
+            } else if (ackAgeMs > 2500) {
+              inFlightWindowRef.current = Math.max(
+                MIN_IN_FLIGHT_WINDOW_BYTES,
+                Math.floor(inFlightWindowRef.current * 0.75)
+              );
+            }
+          }
+
           setState((prev) => {
             const prevQueue = Number.isFinite(prev.diagnostics.senderQueueBps) ? prev.diagnostics.senderQueueBps : 0;
             const prevAck = Number.isFinite(prev.diagnostics.receiverAckedBps) ? prev.diagnostics.receiverAckedBps : 0;
@@ -607,13 +666,14 @@ export function useSenderSession(
                 ...prev.diagnostics,
                 bufferedAmount,
                 maxMessageSize,
+                chunkSizeBytes: negotiatedChunkSizeRef.current,
                 senderQueueBps: Number.isFinite(smoothedQueue) ? smoothedQueue : 0,
                 receiverAckedBps: Number.isFinite(smoothedAck) ? smoothedAck : 0,
                 backpressureWaitMs: Math.round(backpressureWaitMsRef.current),
                 diskIoWaitMs: Math.round(diskIoWaitMsRef.current),
                 hashMs: Math.round(hashMsRef.current),
                 inFlightBytes: inFlightBytesRef.current,
-                inFlightWindowBytes: INITIAL_IN_FLIGHT_WINDOW_BYTES,
+                inFlightWindowBytes: inFlightWindowRef.current,
               },
             };
           });
@@ -638,6 +698,7 @@ export function useSenderSession(
             cancelledFilesRef.current.add(msg.fileId);
           } else if (msg.type === 'chunk_ack') {
             hasReceivedAnyAckRef.current = true;
+            lastAckTsRef.current = performance.now();
             const prevAck = ackedBytesRef.current.get(msg.fileId) ?? 0;
             const delta = Math.max(0, msg.ackedBytes - prevAck);
             ackedBytesRef.current.set(msg.fileId, Math.max(prevAck, msg.ackedBytes));
@@ -861,6 +922,7 @@ export function useSenderSession(
 
   const cancelFile = useCallback((fileId: string) => {
     cancelledFilesRef.current.add(fileId);
+    for (const wake of ackWaitersRef.current) wake();
   }, []);
 
   useEffect(() => {

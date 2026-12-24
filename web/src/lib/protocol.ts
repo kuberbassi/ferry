@@ -1,6 +1,7 @@
 export const PROTOCOL_VERSION = 1;
-export const CHUNK_SIZE = 64 * 1024; // 64 KB SCTP-safe wire frame
-export const DISK_READ_SIZE = 4 * 1024 * 1024; // 4 MB disk read-ahead batch
+export const CHUNK_SIZE = 64 * 1024; // 64 KB conservative baseline SCTP payload
+export const PREFERRED_SCTP_CHUNK_SIZE = 128 * 1024; // 128 KB negotiated target (halves framing overhead)
+export const DISK_READ_SIZE = 4 * 1024 * 1024; // 4 MB disk read-ahead batch (bounded 2x double buffer = 8 MB)
 export const WRITE_BATCH_BYTES = 2 * 1024 * 1024; // 2 MB batched writable stream flush
 export const MAX_WRITE_QUEUE_BYTES = 16 * 1024 * 1024; // 16 MB receiver buffer ceiling
 export const SAFE_IN_MEMORY_LIMIT_BYTES = 512 * 1024 * 1024; // 512 MB cap for Blob fallback
@@ -10,6 +11,8 @@ export const ACK_INTERVAL_BYTES = 2 * 1024 * 1024; // 2 MB chunk acknowledgement
 export const MIN_IN_FLIGHT_WINDOW_BYTES = 4 * 1024 * 1024; // 4 MB floor for slow receivers
 export const INITIAL_IN_FLIGHT_WINDOW_BYTES = 16 * 1024 * 1024; // 16 MB initial ACK-paced window
 export const MAX_IN_FLIGHT_WINDOW_BYTES = 32 * 1024 * 1024; // 32 MB ceiling for fast links
+export const IN_FLIGHT_WINDOW_STEP_BYTES = 2 * 1024 * 1024; // 2 MB AIMD-style growth step
+export const ACK_WAIT_TIMEOUT_MS = 15_000; // Safety ceiling so a silent peer never deadlocks sender
 export const MAX_CONCURRENT_FILES = 1; // Sequential single-file avoids contention on large files
 export const FRAME_MAGIC = 0x46525931; // "FRY1"
 export const FRAME_HEADER_BYTES = 20;
@@ -41,6 +44,7 @@ export interface TransferDiagnostics {
   route: RouteDiagnostics;
   bufferedAmount: number;
   maxMessageSize: number | null;
+  chunkSizeBytes?: number;
   senderQueueBps: number;
   receiverAckedBps: number;
   backpressureWaitMs: number;
