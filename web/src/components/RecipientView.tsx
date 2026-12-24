@@ -9,6 +9,7 @@ import {
   CaretLeft,
   ShieldCheck,
   CloudSlash,
+  LockSimple,
 } from '@phosphor-icons/react';
 import { formatBytes } from '../lib/protocol';
 import { useRecipientSession } from '../hooks/useRecipientSession';
@@ -148,57 +149,79 @@ export const RecipientView: React.FC<RecipientViewProps> = ({
     state.lifecycle === 'transferring' ||
     state.lifecycle === 'completed';
 
+  const routeLabel =
+    state.connectionMode === 'direct'
+      ? 'Direct P2P'
+      : state.connectionMode === 'relayed'
+        ? 'Relayed (TURN)'
+        : isConnected
+          ? 'Encrypted'
+          : sessionId.slice(0, 8);
+
   return (
     <div className="mx-auto flex w-full max-w-[460px] flex-col items-center space-y-4">
-      <div className="flex w-full items-center justify-between px-1">
+      <div className="flex w-full items-center justify-between gap-2 px-0.5">
         <button
           type="button"
           onClick={onExitToSender}
-          className="ferry-pill jiggle-hover jiggle-tap inline-flex cursor-pointer items-center gap-1 rounded-full px-3.5 py-1.5 text-[13px] font-semibold text-slate-800 dark:text-white"
+          className="ferry-pill jiggle-hover jiggle-tap inline-flex cursor-pointer items-center gap-1 rounded-full px-3.5 py-1.5 text-[13px] font-semibold text-slate-800 dark:text-zinc-100"
         >
           <CaretLeft size={15} weight="bold" />
           Back
         </button>
 
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-white/80 px-3 py-1 font-mono text-[11px] font-medium text-slate-600 shadow-xs dark:bg-white/10 dark:text-slate-300">
-          {state.connectionMode === 'direct'
-            ? 'Direct P2P'
-            : state.connectionMode === 'relayed'
-              ? 'Relayed'
-              : sessionId.slice(0, 8)}
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1 text-[11px] font-semibold text-slate-700 shadow-xs dark:bg-[#18181b] dark:text-zinc-200 dark:ring-1 dark:ring-white/10">
+          {isConnected && <LockSimple size={11} weight="bold" className="text-emerald-600 dark:text-emerald-400" />}
+          <span>{routeLabel}</span>
         </span>
       </div>
 
       {state.lifecycle === 'connecting' && (
-        <div className="ferry-card animate-pop-in w-full rounded-[28px] px-6 py-12 text-center">
-          <CircleNotch size={34} className="mx-auto animate-spin text-[#3b6ef5]" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="ferry-card animate-pop-in w-full rounded-[28px] px-6 py-12 text-center"
+        >
+          <CircleNotch size={34} className="mx-auto animate-spin text-[#3b6ef5] dark:text-[#6b95ff]" />
           <h1 className="font-display mt-4 text-[26px] font-bold tracking-[-0.03em] text-slate-900 dark:text-white">
-            Connecting…
+            Connecting...
           </h1>
-          <p className="mt-1 text-[14px] text-slate-500 dark:text-slate-400">
+          <p className="mt-1 text-[14px] text-slate-500 dark:text-zinc-400">
             Setting up encrypted peer-to-peer channel
           </p>
         </div>
       )}
 
       {(state.lifecycle === 'failed' || state.lifecycle === 'ended') && (
-        <div className="ferry-card animate-pop-in w-full rounded-[28px] px-6 py-10 text-center">
+        <div
+          role="alert"
+          className="ferry-card animate-pop-in w-full rounded-[28px] px-6 py-10 text-center"
+        >
           <Warning size={40} weight="duotone" className="jiggle-float mx-auto text-amber-500" />
           <h1 className="font-display mt-3 text-[26px] font-bold tracking-[-0.03em] text-slate-900 dark:text-white">
             {state.lifecycle === 'ended' ? 'Session ended' : 'Could not connect'}
           </h1>
-          <p className="mx-auto mt-1.5 max-w-sm text-[14px] text-slate-500 dark:text-slate-400">
+          <p className="mx-auto mt-1.5 max-w-sm text-[14px] text-slate-500 dark:text-zinc-400">
             {state.errorMessage ||
               'The sender closed their tab or the session expired. Ask for a new link or code.'}
           </p>
-          <button
-            type="button"
-            onClick={reconnect}
-            className="btn-primary jiggle-hover jiggle-tap mt-6 inline-flex cursor-pointer items-center gap-1.5 rounded-full px-6 py-2.5 text-[14px] font-semibold"
-          >
-            <ArrowsClockwise size={16} weight="bold" />
-            Try again
-          </button>
+          <div className="mt-6 flex flex-col justify-center gap-2 sm:flex-row">
+            <button
+              type="button"
+              onClick={reconnect}
+              className="btn-primary jiggle-hover jiggle-tap inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full px-6 py-2.5 text-[14px] font-semibold"
+            >
+              <ArrowsClockwise size={16} weight="bold" />
+              Try again
+            </button>
+            <button
+              type="button"
+              onClick={onExitToSender}
+              className="ferry-pill jiggle-tap inline-flex cursor-pointer items-center justify-center rounded-full px-5 py-2.5 text-[14px] font-semibold text-slate-800 dark:text-zinc-100"
+            >
+              Home
+            </button>
+          </div>
         </div>
       )}
 
@@ -219,12 +242,12 @@ export const RecipientView: React.FC<RecipientViewProps> = ({
           )}
 
           <div className="ferry-card animate-pop-in w-full overflow-hidden rounded-[28px]">
-            <div className="px-6 pb-5 pt-7">
+            <div className="px-5 pb-5 pt-6 sm:px-6 sm:pt-7">
               <div className="text-center">
-                <h1 className="font-display text-[28px] font-bold leading-[1.1] tracking-[-0.03em] text-slate-900 dark:text-white">
+                <h1 className="font-display text-[26px] font-bold leading-[1.1] tracking-[-0.03em] text-slate-900 sm:text-[28px] dark:text-white">
                   {state.manifestLabel || 'Incoming files'}
                 </h1>
-                <p className="tabular-nums mt-1 text-[14px] text-slate-500 dark:text-slate-400">
+                <p className="tabular-nums mt-1 text-[13.5px] text-slate-500 sm:text-[14px] dark:text-zinc-400">
                   {state.files.length} {state.files.length === 1 ? 'file' : 'files'} ·{' '}
                   {formatBytes(totalSize)}
                 </p>
@@ -241,28 +264,35 @@ export const RecipientView: React.FC<RecipientViewProps> = ({
               )}
 
               {state.lifecycle === 'completed' && (
-                <div className="mt-4 flex items-center gap-3 rounded-2xl bg-emerald-50 px-4 py-3 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="mt-4 flex items-center gap-3 rounded-2xl bg-emerald-50 px-4 py-3 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300"
+                >
                   <CheckCircle size={24} weight="fill" className="jiggle-float shrink-0 text-emerald-500" />
                   <div className="text-[13px]">
                     <div className="font-bold">Download verified</div>
-                    <div className="opacity-80">Every file passed SHA-256 check.</div>
+                    <div className="opacity-85">Every file passed SHA-256 integrity check.</div>
                   </div>
                 </div>
               )}
 
               {state.files.length > 1 && state.lifecycle !== 'transferring' && (
-                <div className="mt-4 flex justify-end">
+                <div className="mt-4 flex items-center justify-between px-1">
+                  <span className="text-[12px] text-slate-500 dark:text-zinc-400">
+                    {selectedIds.size} of {state.files.length} selected
+                  </span>
                   <button
                     type="button"
                     onClick={toggleAll}
-                    className="jiggle-tap cursor-pointer text-[12px] font-semibold text-[#3b6ef5] hover:underline dark:text-[#8eb0ff]"
+                    className="jiggle-tap cursor-pointer text-[12px] font-semibold text-[#3b6ef5] hover:underline dark:text-[#6b95ff]"
                   >
                     {selectedIds.size === state.files.length ? 'Deselect all' : 'Select all'}
                   </button>
                 </div>
               )}
 
-              <div className="mt-3 max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-2xl border border-slate-100 bg-white dark:divide-white/[0.06] dark:border-white/[0.08] dark:bg-white/[0.03]">
+              <div className="mt-2.5 max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-2xl border border-slate-100 bg-white p-1 dark:divide-white/[0.06] dark:border-white/[0.08] dark:bg-[#121215]">
                 {state.files.map((file) => (
                   <FileRow
                     key={file.id}
@@ -301,7 +331,7 @@ export const RecipientView: React.FC<RecipientViewProps> = ({
                         requestNotificationPermission();
                         requestFiles(Array.from(selectedIds), false);
                       }}
-                      className="btn-primary jiggle-hover jiggle-tap inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full py-3 text-[15px] font-semibold disabled:opacity-45"
+                      className="btn-primary jiggle-hover jiggle-tap inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full py-3 text-[14.5px] font-semibold disabled:opacity-45 sm:text-[15px]"
                     >
                       <DownloadSimple size={18} weight="bold" />
                       {selectedIds.size === state.files.length
@@ -317,10 +347,20 @@ export const RecipientView: React.FC<RecipientViewProps> = ({
                           requestNotificationPermission();
                           requestFiles(Array.from(selectedIds), true);
                         }}
-                        className="ferry-pill jiggle-hover jiggle-tap inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full py-2.5 text-[13px] font-semibold text-slate-700 disabled:opacity-45 dark:text-white"
+                        className="ferry-pill jiggle-hover jiggle-tap inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full px-4 py-2.5 text-[13px] font-semibold text-slate-700 disabled:opacity-45 dark:text-zinc-100"
                       >
-                        <FolderOpen size={17} weight="duotone" className="text-[#3b6ef5] dark:text-[#7da3ff]" />
-                        Save directly to folder (best for large files)
+                        <FolderOpen size={17} weight="duotone" className="shrink-0 text-[#3b6ef5] dark:text-[#6b95ff]" />
+                        <span>Save directly to folder (best for large files)</span>
+                      </button>
+                    )}
+
+                    {state.lifecycle === 'completed' && (
+                      <button
+                        type="button"
+                        onClick={onExitToSender}
+                        className="jiggle-tap mt-1 cursor-pointer text-[13px] font-semibold text-slate-500 transition-colors hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white"
+                      >
+                        Send files of your own
                       </button>
                     )}
                   </>
@@ -328,16 +368,16 @@ export const RecipientView: React.FC<RecipientViewProps> = ({
               </div>
             </div>
 
-            <div className="ferry-card-well flex items-center justify-center gap-2 border-t border-slate-200/70 px-6 py-3.5 text-[12px] font-medium text-slate-600 dark:border-white/[0.06] dark:text-slate-300">
+            <div className="ferry-card-well flex items-center justify-center gap-2 border-t border-slate-200/70 px-5 py-3.5 text-center text-[12px] font-medium text-slate-600 dark:border-white/[0.06] dark:text-zinc-300">
               {state.lifecycle === 'completed' ? (
-                <ShieldCheck size={15} weight="fill" className="text-emerald-500" />
+                <ShieldCheck size={15} weight="fill" className="shrink-0 text-emerald-500" />
               ) : (
-                <CloudSlash size={15} weight="duotone" className="text-[#3b6ef5] dark:text-[#7da3ff]" />
+                <CloudSlash size={15} weight="duotone" className="shrink-0 text-[#3b6ef5] dark:text-[#6b95ff]" />
               )}
               <span>
                 {state.lifecycle === 'completed'
                   ? 'SHA-256 verified on your device'
-                  : 'Direct peer-to-peer · SHA-256 verified'}
+                  : 'Direct peer-to-peer | SHA-256 verified'}
               </span>
             </div>
           </div>

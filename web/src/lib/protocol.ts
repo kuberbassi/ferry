@@ -10,6 +10,7 @@ export const ACK_INTERVAL_BYTES = 2 * 1024 * 1024; // 2 MB chunk acknowledgement
 export const MAX_CONCURRENT_FILES = 1; // Sequential single-file avoids contention on large files
 export const FRAME_MAGIC = 0x46525931; // "FRY1"
 export const FRAME_HEADER_BYTES = 20;
+export const MAX_FRAME_PAYLOAD_BYTES = 256 * 1024; // Hard upper bound for incoming SCTP frames
 
 export type ExpiryPolicy = 'manual' | 'duration' | 'after_download' | 'inactivity';
 
@@ -166,8 +167,12 @@ export function decodeChunkFrame(buffer: ArrayBuffer): DecodedChunkFrame | null 
   const view = new DataView(buffer);
   if (view.getUint32(0, false) !== FRAME_MAGIC) return null;
   const fileSeq = view.getUint32(4, false);
-  const offset = Number(view.getBigUint64(8, false));
+  const rawOffset = view.getBigUint64(8, false);
+  if (rawOffset > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  const offset = Number(rawOffset);
+  if (!Number.isSafeInteger(offset) || offset < 0) return null;
   const length = view.getUint32(16, false);
+  if (length === 0 || length > MAX_FRAME_PAYLOAD_BYTES) return null;
   if (FRAME_HEADER_BYTES + length > buffer.byteLength) return null;
   const payload = new Uint8Array(buffer, FRAME_HEADER_BYTES, length);
   return { fileSeq, offset, payload };

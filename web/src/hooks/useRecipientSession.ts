@@ -423,6 +423,15 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
       const writer = writersRef.current.get(fileId);
       if (!writer) return;
 
+      // Strict offset & boundary validation: ignore duplicate frames and guard against gaps
+      if (frame.offset < writer.receivedBytes) {
+        return;
+      }
+      if (frame.offset !== writer.receivedBytes || writer.receivedBytes + frame.payload.byteLength > writer.meta.size) {
+        console.warn('Unexpected frame offset/size for file', fileId, frame.offset, writer.receivedBytes);
+        return;
+      }
+
       const hashStart = performance.now();
       writer.hasher.update(frame.payload);
       hashMsRef.current += performance.now() - hashStart;
@@ -452,7 +461,7 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
           writer.pendingBlockBytes = 0;
 
           const acked = writer.receivedBytes + frame.payload.byteLength;
-          await saveResumeBlock(
+          const persisted = await saveResumeBlock(
             sessionId,
             fileId,
             blockIdx,
@@ -460,14 +469,16 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
             acked,
             writer.meta.size
           );
-          writer.savedBytes = acked;
-          writer.lastAckedBytes = acked;
-          sendControl({
-            v: PROTOCOL_VERSION,
-            type: 'chunk_ack',
-            fileId,
-            ackedBytes: acked,
-          });
+          if (persisted) {
+            writer.savedBytes = acked;
+            writer.lastAckedBytes = acked;
+            sendControl({
+              v: PROTOCOL_VERSION,
+              type: 'chunk_ack',
+              fileId,
+              ackedBytes: acked,
+            });
+          }
         }
       }
       writer.receivedBytes += frame.payload.byteLength;

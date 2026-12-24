@@ -48,7 +48,7 @@ export async function saveResumeBlock(
   data: Uint8Array,
   ackedBytes: number,
   totalSize: number
-): Promise<void> {
+): Promise<boolean> {
   try {
     const db = await openDb();
     const key = makeKey(sessionId, fileId);
@@ -67,10 +67,13 @@ export async function saveResumeBlock(
       tx.objectStore(STORE_META).put(meta);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
     });
     db.close();
+    return true;
   } catch {
-    // Ignore IndexedDB quota/private-mode errors gracefully
+    // Caller must NOT send chunk_ack when persistence fails
+    return false;
   }
 }
 

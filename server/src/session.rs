@@ -9,6 +9,7 @@ use tokio::sync::{mpsc, RwLock};
 
 pub const MAX_SESSIONS_PER_IP: usize = 12;
 pub const MAX_GLOBAL_SESSIONS: usize = 2_000;
+pub const MAX_RECIPIENTS_PER_SESSION: usize = 1; // Matches sender's single peer-connection lifecycle
 pub const DEFAULT_TTL_SECS: u64 = 3_600; // 1 hour
 pub const MAX_TTL_SECS: u64 = 86_400; // 24 hours
 pub const MIN_TTL_SECS: u64 = 60; // 1 minute
@@ -109,7 +110,9 @@ pub enum ServerSignal {
     Pong,
 }
 
-pub type SignalTx = mpsc::UnboundedSender<ServerSignal>;
+pub type SignalTx = mpsc::Sender<ServerSignal>;
+
+pub const MAX_OUTGOING_SIGNAL_QUEUE: usize = 128;
 
 #[derive(Debug)]
 pub struct Session {
@@ -304,7 +307,7 @@ impl SessionStore {
                 && s.state != SessionState::Completed
                 && s.state != SessionState::Ended
                 && s.sender_tx.is_some()
-                && s.recipients.len() < 4
+                && s.recipients.len() < MAX_RECIPIENTS_PER_SESSION
                 && constant_time_eq(&s.pairing_code, code)
         });
 
@@ -417,7 +420,7 @@ impl SessionStore {
         }
 
         if let Some(prev_tx) = session.sender_tx.take() {
-            let _ = prev_tx.send(ServerSignal::Error {
+            let _ = prev_tx.try_send(ServerSignal::Error {
                 code: "session_superseded".to_string(),
                 message: "Sender connected from another connection.".to_string(),
             });
@@ -428,7 +431,7 @@ impl SessionStore {
         session.sender_conn_id = Some(conn_id);
         session.last_activity_ms = now_ms();
 
-        let _ = tx.send(ServerSignal::Joined {
+        let _ = tx.try_send(ServerSignal::Joined {
             role: "sender".to_string(),
             session_id: session.id.clone(),
             recipient_id: None,
@@ -436,7 +439,7 @@ impl SessionStore {
         });
 
         for recipient_id in session.recipients.keys() {
-            let _ = tx.send(ServerSignal::PeerJoined {
+            let _ = tx.try_send(ServerSignal::PeerJoined {
                 role: "recipient".to_string(),
                 recipient_id: recipient_id.clone(),
             });
@@ -471,11 +474,11 @@ impl SessionStore {
             ));
         }
 
-        // MVP supports 1 active recipient cleanly, or multiple queued; cap to 4 to prevent abuse.
-        if session.recipients.len() >= 4 {
+        // Strict 1-recipient-per-session policy matches sender's single peer connection
+        if session.recipients.len() >= MAX_RECIPIENTS_PER_SESSION {
             return Err((
                 "session_full",
-                "This transfer already has the maximum number of connected recipients.",
+                "This transfer already has an active recipient.",
             ));
         }
 
@@ -484,7 +487,7 @@ impl SessionStore {
         session.last_activity_ms = now_ms();
         session.state = SessionState::Connecting;
 
-        let _ = tx.send(ServerSignal::Joined {
+        let _ = tx.try_send(ServerSignal::Joined {
             role: "recipient".to_string(),
             session_id: session.id.clone(),
             recipient_id: Some(recipient_id.clone()),
@@ -492,7 +495,7 @@ impl SessionStore {
         });
 
         if let Some(sender_tx) = &session.sender_tx {
-            let _ = sender_tx.send(ServerSignal::PeerJoined {
+            let _ = sender_tx.try_send(ServerSignal::PeerJoined {
                 role: "recipient".to_string(),
                 recipient_id: recipient_id.clone(),
             });
@@ -519,10 +522,10 @@ impl SessionStore {
 
         if let Some(rid) = recipient_id {
             if let Some(r_tx) = session.recipients.get(rid) {
-                let _ = r_tx.send(signal);
+                let _ = r_tx.try_send(signal);
             }
         } else if let Some(r_tx) = session.recipients.values().next() {
-            let _ = r_tx.send(signal);
+            let _ = r_tx.try_send(signal);
         }
     }
 
@@ -538,7 +541,7 @@ impl SessionStore {
         session.last_activity_ms = now_ms();
 
         if let Some(sender_tx) = &session.sender_tx {
-            let _ = sender_tx.send(signal);
+            let _ = sender_tx.try_send(signal);
         }
     }
 
@@ -588,7 +591,7 @@ impl SessionStore {
                 session.state = SessionState::Waiting;
             }
             if let Some(sender_tx) = &session.sender_tx {
-                let _ = sender_tx.send(ServerSignal::PeerLeft {
+                let _ = sender_tx.try_send(ServerSignal::PeerLeft {
                     role: "recipient".to_string(),
                     recipient_id: Some(recipient_id.to_string()),
                 });
@@ -620,10 +623,10 @@ fn notify_session_ended(session: Session, reason: &str) {
         reason: reason.to_string(),
     };
     if let Some(sender_tx) = session.sender_tx {
-        let _ = sender_tx.send(msg.clone());
+        let _ = sender_tx.try_send(msg.clone());
     }
     for (_, r_tx) in session.recipients {
-        let _ = r_tx.send(msg.clone());
+        let _ = r_tx.try_send(msg.clone());
     }
 }
 
@@ -755,24 +758,32 @@ mod tests {
             .await
             .unwrap();
 
-        let (s_tx, mut s_rx) = mpsc::unbounded_channel();
+        let (s_tx, mut s_rx) = mpsc::channel(MAX_OUTGOING_SIGNAL_QUEUE);
         let conn_id = store
             .join_sender(&created.session_id, &created.sender_token, s_tx)
             .await
             .unwrap();
 
-        let (bad_tx, _bad_rx) = mpsc::unbounded_channel();
+        let (bad_tx, _bad_rx) = mpsc::channel(MAX_OUTGOING_SIGNAL_QUEUE);
         let bad_err = store
             .join_recipient(&created.session_id, "wrong_recipient_token", bad_tx)
             .await
             .unwrap_err();
         assert_eq!(bad_err.0, "unauthorized");
 
-        let (r_tx, mut r_rx) = mpsc::unbounded_channel();
+        let (r_tx, mut r_rx) = mpsc::channel(MAX_OUTGOING_SIGNAL_QUEUE);
         let rid = store
             .join_recipient(&created.session_id, &created.recipient_token, r_tx)
             .await
             .unwrap();
+
+        // Second recipient must be rejected cleanly (single-recipient policy)
+        let (r2_tx, _r2_rx) = mpsc::channel(MAX_OUTGOING_SIGNAL_QUEUE);
+        let full_err = store
+            .join_recipient(&created.session_id, &created.recipient_token, r2_tx)
+            .await
+            .unwrap_err();
+        assert_eq!(full_err.0, "session_full");
 
         // Sender received Joined + PeerJoined
         assert!(matches!(s_rx.recv().await, Some(ServerSignal::Joined { .. })));
@@ -802,7 +813,7 @@ mod tests {
             .await
             .unwrap();
 
-        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let (tx1, mut rx1) = mpsc::channel(MAX_OUTGOING_SIGNAL_QUEUE);
         let conn1 = store
             .join_sender(&created.session_id, &created.sender_token, tx1)
             .await
@@ -810,7 +821,7 @@ mod tests {
         assert!(matches!(rx1.recv().await, Some(ServerSignal::Joined { .. })));
 
         // Reconnect / second connection supersedes first
-        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let (tx2, mut rx2) = mpsc::channel(MAX_OUTGOING_SIGNAL_QUEUE);
         let conn2 = store
             .join_sender(&created.session_id, &created.sender_token, tx2)
             .await
@@ -830,7 +841,7 @@ mod tests {
         let seq1 = store.disconnect_sender(&created.session_id, conn2).await.unwrap();
 
         // Reconnect and disconnect again -> seq2 != seq1, so stale cleanup(seq1) must not delete
-        let (tx3, _rx3) = mpsc::unbounded_channel();
+        let (tx3, _rx3) = mpsc::channel(MAX_OUTGOING_SIGNAL_QUEUE);
         let conn3 = store
             .join_sender(&created.session_id, &created.sender_token, tx3)
             .await
@@ -866,7 +877,7 @@ mod tests {
         assert_eq!(offline_err.0, "invalid_code");
 
         // Sender joins -> code now resolves to exact same session
-        let (s_tx, _s_rx) = mpsc::unbounded_channel();
+        let (s_tx, _s_rx) = mpsc::channel(MAX_OUTGOING_SIGNAL_QUEUE);
         store
             .join_sender(&created.session_id, &created.sender_token, s_tx)
             .await

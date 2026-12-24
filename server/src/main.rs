@@ -15,7 +15,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use session::{
     is_valid_token_format, ClientSignal, ExpiryPolicy, ServerSignal, SessionStore,
-    DEFAULT_TTL_SECS, MAX_TTL_SECS,
+    DEFAULT_TTL_SECS, MAX_OUTGOING_SIGNAL_QUEUE, MAX_TTL_SECS,
 };
 use std::{
     net::{IpAddr, SocketAddr},
@@ -268,17 +268,25 @@ async fn security_headers_middleware(
 }
 
 fn extract_client_ip(headers: &HeaderMap, fallback: IpAddr) -> IpAddr {
-    if let Some(cf_ip) = headers
-        .get("cf-connecting-ip")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<IpAddr>().ok())
-    {
-        return cf_ip;
-    }
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff.split(',').next() {
-            if let Ok(ip) = first.trim().parse::<IpAddr>() {
-                return ip;
+    // Only trust forwarded IP headers when explicitly behind a reverse proxy or loopback
+    let trust_proxy = std::env::var("TRUST_PROXY")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+        || fallback.is_loopback();
+
+    if trust_proxy {
+        if let Some(cf_ip) = headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<IpAddr>().ok())
+        {
+            return cf_ip;
+        }
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(first) = xff.split(',').next() {
+                if let Ok(ip) = first.trim().parse::<IpAddr>() {
+                    return ip;
+                }
             }
         }
     }
@@ -435,7 +443,7 @@ enum PeerRole {
 
 async fn handle_ws(socket: WebSocket, state: AppState) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ServerSignal>();
+    let (tx, mut rx) = mpsc::channel::<ServerSignal>(MAX_OUTGOING_SIGNAL_QUEUE);
 
     let writer_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
@@ -462,7 +470,7 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
         }
         msg_count_in_window += 1;
         if msg_count_in_window > 80 {
-            let _ = tx.send(ServerSignal::Error {
+            let _ = tx.try_send(ServerSignal::Error {
                 code: "rate_limited".to_string(),
                 message: "Signalling message rate limit exceeded.".to_string(),
             });
@@ -477,7 +485,7 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
 
         // Bound incoming signalling message size (128 KB max for SDP)
         if text.len() > 128 * 1024 {
-            let _ = tx.send(ServerSignal::Error {
+            let _ = tx.try_send(ServerSignal::Error {
                 code: "payload_too_large".to_string(),
                 message: "Signalling message exceeds maximum size.".to_string(),
             });
@@ -487,7 +495,7 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
         let signal: ClientSignal = match serde_json::from_str(&text) {
             Ok(s) => s,
             Err(_) => {
-                let _ = tx.send(ServerSignal::Error {
+                let _ = tx.try_send(ServerSignal::Error {
                     code: "invalid_signal".to_string(),
                     message: "Malformed signalling payload.".to_string(),
                 });
@@ -497,7 +505,7 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
 
         match signal {
             ClientSignal::Ping => {
-                let _ = tx.send(ServerSignal::Pong);
+                let _ = tx.try_send(ServerSignal::Pong);
             }
             ClientSignal::JoinSender {
                 session_id,
@@ -509,7 +517,7 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
                 if !is_valid_token_format(&session_id, 12, 32)
                     || !is_valid_token_format(&sender_token, 16, 48)
                 {
-                    let _ = tx.send(ServerSignal::Error {
+                    let _ = tx.try_send(ServerSignal::Error {
                         code: "invalid_token".to_string(),
                         message: "Invalid session or token format.".to_string(),
                     });
@@ -527,7 +535,7 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
                         });
                     }
                     Err((code, message)) => {
-                        let _ = tx.send(ServerSignal::Error {
+                        let _ = tx.try_send(ServerSignal::Error {
                             code: code.to_string(),
                             message: message.to_string(),
                         });
@@ -545,7 +553,7 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
                 if !is_valid_token_format(&session_id, 12, 32)
                     || !is_valid_token_format(&recipient_token, 16, 48)
                 {
-                    let _ = tx.send(ServerSignal::Error {
+                    let _ = tx.try_send(ServerSignal::Error {
                         code: "invalid_token".to_string(),
                         message: "Invalid session or access token format.".to_string(),
                     });
@@ -563,7 +571,7 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
                         });
                     }
                     Err((code, message)) => {
-                        let _ = tx.send(ServerSignal::Error {
+                        let _ = tx.try_send(ServerSignal::Error {
                             code: code.to_string(),
                             message: message.to_string(),
                         });
