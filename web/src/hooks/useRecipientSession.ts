@@ -43,13 +43,15 @@ const EMPTY_ROUTE: RouteDiagnostics = {
 interface IncomingFileWriter {
   fileId: string;
   meta: TransferFile;
-  hasher: ReturnType<typeof sha256.create>;
+  hasher: ReturnType<typeof sha256.create> | null;
+  useWorkerHash: boolean;
   receivedBytes: number;
   savedBytes: number;
   lastAckedBytes: number;
   resumedFromBytes: number;
-  writeBatchChunks: Uint8Array[];
-  writeBatchBytes: number;
+  // Pre-allocated 2 MB staging buffer eliminates per-chunk allocations & double copies
+  stagingBuf: Uint8Array;
+  stagingOffset: number;
   pendingBlockChunks: Uint8Array[];
   pendingBlockBytes: number;
   nextBlockIdx: number;
@@ -194,6 +196,74 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const diskIoWaitMsRef = useRef(0);
   const hashMsRef = useRef(0);
+  const hashWorkerRef = useRef<Worker | null>(null);
+  const hashReqIdRef = useRef(1);
+  const hashPendingRef = useRef<Map<number, (digest: string) => void>>(new Map());
+
+  const ensureHashWorker = useCallback((): Worker | null => {
+    if (hashWorkerRef.current) return hashWorkerRef.current;
+    if (typeof Worker === 'undefined') return null;
+    try {
+      const worker = new Worker(
+        new URL('../workers/sha256.worker.ts', import.meta.url),
+        { type: 'module' }
+      );
+      worker.onmessage = (event: MessageEvent) => {
+        const msg = event.data as
+          | { type: 'digest_result'; requestId: number; digest: string; elapsedMs: number }
+          | { type: 'progress'; elapsedMs: number };
+        if (msg.type === 'progress') {
+          hashMsRef.current = msg.elapsedMs;
+        } else if (msg.type === 'digest_result') {
+          hashMsRef.current = msg.elapsedMs;
+          const resolver = hashPendingRef.current.get(msg.requestId);
+          if (resolver) {
+            hashPendingRef.current.delete(msg.requestId);
+            resolver(msg.digest);
+          }
+        }
+      };
+      hashWorkerRef.current = worker;
+      return worker;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const feedHasher = useCallback(
+    (writer: IncomingFileWriter, bytes: Uint8Array) => {
+      if (writer.useWorkerHash && hashWorkerRef.current) {
+        // Copy once into a transferable ArrayBuffer so the worker hashes in parallel
+        // without blocking dc.onmessage, disk writes, or chunk_ack.
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        hashWorkerRef.current.postMessage(
+          { type: 'update', fileId: writer.fileId, buffer: copy.buffer },
+          [copy.buffer]
+        );
+      } else if (writer.hasher) {
+        const hashStart = performance.now();
+        writer.hasher.update(bytes);
+        hashMsRef.current += performance.now() - hashStart;
+      }
+    },
+    []
+  );
+
+  const finalizeHasher = useCallback(async (writer: IncomingFileWriter): Promise<string> => {
+    if (writer.useWorkerHash && hashWorkerRef.current) {
+      const requestId = hashReqIdRef.current++;
+      return new Promise<string>((resolve) => {
+        hashPendingRef.current.set(requestId, resolve);
+        hashWorkerRef.current!.postMessage({
+          type: 'digest',
+          fileId: writer.fileId,
+          requestId,
+        });
+      });
+    }
+    return bytesToHex((writer.hasher ?? sha256.create()).digest());
+  }, []);
 
   const sendControl = useCallback((msg: DataControlMessage) => {
     const dc = dcRef.current;
@@ -205,6 +275,9 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
   const abortAllWriters = useCallback(() => {
     for (const writer of writersRef.current.values()) {
       writer.chunks = [];
+      if (writer.useWorkerHash && hashWorkerRef.current) {
+        hashWorkerRef.current.postMessage({ type: 'delete', fileId: writer.fileId });
+      }
       if (writer.writable) {
         writer.writable.abort().catch(() => {});
       }
@@ -247,25 +320,26 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
   };
 
   const flushWriteBatch = useCallback(async (writer: IncomingFileWriter) => {
-    if (!writer.writable || writer.writeBatchBytes === 0) return;
-    const merged = new Uint8Array(writer.writeBatchBytes);
-    let pos = 0;
-    for (const part of writer.writeBatchChunks) {
-      merged.set(part, pos);
-      pos += part.byteLength;
-    }
-    const batchLen = writer.writeBatchBytes;
-    writer.writeBatchChunks = [];
-    writer.writeBatchBytes = 0;
+    if (!writer.writable || writer.stagingOffset === 0) return;
+    const batchLen = writer.stagingOffset;
+    const slice = writer.stagingBuf.subarray(0, batchLen);
+
+    // Kick off SHA-256 on background worker BEFORE awaiting disk I/O so
+    // CPU hashing and storage writes execute completely in parallel.
+    feedHasher(writer, slice);
+
     const writeStart = performance.now();
     try {
-      await writer.writable.write(merged as unknown as BufferSource);
+      await writer.writable.write(slice as unknown as BufferSource);
     } catch (err) {
       const msg = isQuotaError(err)
         ? `Not enough storage space on this device to save "${writer.meta.name}".`
         : `Failed writing "${writer.meta.name}" to storage.`;
       await writer.writable.abort().catch(() => {});
       await cleanupOpfsEntry(writer.opfsDir, writer.opfsName);
+      if (writer.useWorkerHash && hashWorkerRef.current) {
+        hashWorkerRef.current.postMessage({ type: 'delete', fileId: writer.fileId });
+      }
       writersRef.current.delete(writer.fileId);
       sendControl({ v: PROTOCOL_VERSION, type: 'file_cancel', fileId: writer.fileId });
       setState((prev) => ({
@@ -286,6 +360,7 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
       throw err;
     }
     diskIoWaitMsRef.current += performance.now() - writeStart;
+    writer.stagingOffset = 0;
     writer.savedBytes += batchLen;
     if (writer.savedBytes - writer.lastAckedBytes >= ACK_INTERVAL_BYTES) {
       writer.lastAckedBytes = writer.savedBytes;
@@ -296,7 +371,7 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
         ackedBytes: writer.savedBytes,
       });
     }
-  }, [sendControl]);
+  }, [feedHasher, sendControl]);
 
   const finalizeFile = useCallback(
     async (fileId: string, expectedSha256: string, expectedTotal: number) => {
@@ -315,7 +390,7 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
         return;
       }
 
-      if (writer.writable && writer.writeBatchBytes > 0) {
+      if (writer.writable && writer.stagingOffset > 0) {
         await flushWriteBatch(writer);
       }
 
@@ -335,8 +410,11 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
         }
         actualSha256 = bytesToHex(fullHasher.digest());
         fullChunks = [...(retainedBlocks as BlobPart[]), ...writer.chunks];
+        if (writer.useWorkerHash && hashWorkerRef.current) {
+          hashWorkerRef.current.postMessage({ type: 'delete', fileId });
+        }
       } else {
-        actualSha256 = bytesToHex(writer.hasher.digest());
+        actualSha256 = await finalizeHasher(writer);
       }
 
       const matches = actualSha256 === expectedSha256 && writer.receivedBytes === expectedTotal;
@@ -367,7 +445,7 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
 
       writer.chunks = [];
       writer.pendingBlockChunks = [];
-      writer.writeBatchChunks = [];
+      writer.stagingOffset = 0;
       writersRef.current.delete(fileId);
       await clearResumeFile(sessionId, fileId);
       if (matches) {
@@ -412,7 +490,7 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
         };
       });
     },
-    [sendControl]
+    [finalizeHasher, flushWriteBatch, sendControl, sessionId]
   );
 
   const handleDataMessage = useCallback(
@@ -504,16 +582,23 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
           const nextBlockIdx =
             startOffset > 0 ? Math.floor(startOffset / ACK_INTERVAL_BYTES) : 0;
 
+          const hashWorker = ensureHashWorker();
+          const useWorkerHash = Boolean(hashWorker);
+          if (useWorkerHash && hashWorker) {
+            hashWorker.postMessage({ type: 'reset', fileId: msg.fileId });
+          }
+
           writersRef.current.set(msg.fileId, {
             fileId: msg.fileId,
             meta,
-            hasher: sha256.create(),
+            hasher: useWorkerHash ? null : sha256.create(),
+            useWorkerHash,
             receivedBytes: startOffset,
             savedBytes: startOffset,
             lastAckedBytes: startOffset,
             resumedFromBytes: startOffset,
-            writeBatchChunks: [],
-            writeBatchBytes: 0,
+            stagingBuf: writable ? new Uint8Array(WRITE_BATCH_BYTES) : new Uint8Array(0),
+            stagingOffset: 0,
             pendingBlockChunks: [],
             pendingBlockBytes: 0,
             nextBlockIdx,
@@ -597,18 +682,22 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
         return;
       }
 
-      const hashStart = performance.now();
-      writer.hasher.update(frame.payload);
-      hashMsRef.current += performance.now() - hashStart;
-
       if (writer.writable) {
-        const copy = new Uint8Array(frame.payload);
-        writer.writeBatchChunks.push(copy);
-        writer.writeBatchBytes += copy.byteLength;
-        if (writer.writeBatchBytes >= WRITE_BATCH_BYTES) {
-          await flushWriteBatch(writer);
+        // Zero-allocation direct copy into pre-allocated 2 MB staging buffer
+        let srcPos = 0;
+        const src = frame.payload;
+        while (srcPos < src.byteLength) {
+          const space = writer.stagingBuf.byteLength - writer.stagingOffset;
+          const toCopy = Math.min(space, src.byteLength - srcPos);
+          writer.stagingBuf.set(src.subarray(srcPos, srcPos + toCopy), writer.stagingOffset);
+          writer.stagingOffset += toCopy;
+          srcPos += toCopy;
+          if (writer.stagingOffset >= writer.stagingBuf.byteLength) {
+            await flushWriteBatch(writer);
+          }
         }
       } else {
+        feedHasher(writer, frame.payload);
         const copy = new Uint8Array(frame.payload);
         writer.chunks.push(copy);
         writer.pendingBlockChunks.push(copy);
@@ -975,6 +1064,8 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
       dcRef.current?.close();
       pcRef.current?.close();
       signallingRef.current?.close();
+      hashWorkerRef.current?.terminate();
+      hashWorkerRef.current = null;
     };
   }, [connect]);
 
@@ -1091,7 +1182,7 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
         };
       });
     },
-    [sendControl]
+    [finalizeHasher, flushWriteBatch, sendControl, sessionId]
   );
 
   const cancelAll = useCallback(() => {
