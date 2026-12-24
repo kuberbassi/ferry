@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ferry-shell-v5';
+const CACHE_NAME = 'ferry-shell-v6';
 const SHARE_DB_NAME = 'ferry-share-target';
 const SHARE_STORE_NAME = 'pending';
 
@@ -54,11 +54,11 @@ self.addEventListener('install', (event) => {
         .addAll([
           '/',
           '/manifest.webmanifest',
-          '/favicon.svg?v=3',
-          '/icon-192.png',
-          '/icon-512.png',
-          '/icon-maskable-512.png',
-          '/apple-touch-icon.png',
+          '/favicon.svg?v=5',
+          '/icon-192.png?v=5',
+          '/icon-512.png?v=5',
+          '/icon-maskable-512.png?v=5',
+          '/apple-touch-icon.png?v=5',
         ])
         .catch(() => {})
     )
