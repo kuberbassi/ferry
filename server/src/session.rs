@@ -116,6 +116,7 @@ pub struct Session {
     pub id: String,
     pub sender_token: String,
     pub recipient_token: String,
+    pub pairing_code: String,
     pub label: Option<String>,
     pub expiry_policy: ExpiryPolicy,
     pub state: SessionState,
@@ -146,13 +147,31 @@ pub struct CreateSessionResponse {
     pub session_id: String,
     pub sender_token: String,
     pub recipient_token: String,
+    pub pairing_code: String,
     pub expiry_policy: ExpiryPolicy,
     pub expires_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ResolveCodeResponse {
+    pub session_id: String,
+    pub recipient_token: String,
+    pub label: Option<String>,
+    pub expiry_policy: ExpiryPolicy,
+    pub expires_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+struct CodeAttemptState {
+    failures: u32,
+    window_start_ms: u64,
+    locked_until_ms: u64,
 }
 
 #[derive(Debug, Clone)]
 pub struct SessionStore {
     inner: Arc<RwLock<HashMap<String, Session>>>,
+    code_attempts: Arc<RwLock<HashMap<IpAddr, CodeAttemptState>>>,
     next_conn_id: Arc<AtomicU64>,
 }
 
@@ -166,6 +185,7 @@ impl SessionStore {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
+            code_attempts: Arc::new(RwLock::new(HashMap::new())),
             next_conn_id: Arc::new(AtomicU64::new(1)),
         }
     }
@@ -211,6 +231,7 @@ impl SessionStore {
         let id = generate_token(16);
         let sender_token = generate_token(24);
         let recipient_token = generate_token(24);
+        let pairing_code = generate_unique_pairing_code(&guard);
         let sanitized_label = label
             .map(|l| l.trim().chars().take(80).collect::<String>())
             .filter(|l| !l.is_empty());
@@ -219,6 +240,7 @@ impl SessionStore {
             id: id.clone(),
             sender_token: sender_token.clone(),
             recipient_token: recipient_token.clone(),
+            pairing_code: pairing_code.clone(),
             label: sanitized_label,
             expiry_policy,
             state: SessionState::Waiting,
@@ -238,9 +260,103 @@ impl SessionStore {
             session_id: id,
             sender_token,
             recipient_token,
+            pairing_code,
             expiry_policy,
             expires_at_ms,
         })
+    }
+
+    pub async fn resolve_pairing_code(
+        &self,
+        code: &str,
+        client_ip: Option<IpAddr>,
+    ) -> Result<ResolveCodeResponse, (&'static str, &'static str)> {
+        const GENERIC_ERR: (&'static str, &'static str) =
+            ("invalid_code", "Invalid or expired pairing code.");
+        const MAX_FAILURES_IN_WINDOW: u32 = 6;
+        const WINDOW_MS: u64 = 120_000;
+
+        let now = now_ms();
+
+        // Check per-IP rate limit / progressive lockout before scanning sessions
+        if let Some(ip) = client_ip {
+            let attempts = self.code_attempts.read().await;
+            if let Some(st) = attempts.get(&ip) {
+                if st.locked_until_ms > now {
+                    return Err((
+                        "rate_limited",
+                        "Too many attempts. Please wait a moment and try again.",
+                    ));
+                }
+            }
+        }
+
+        // Strict format check (always 6 ASCII digits)
+        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+            self.record_code_failure(client_ip, now, MAX_FAILURES_IN_WINDOW, WINDOW_MS)
+                .await;
+            return Err(GENERIC_ERR);
+        }
+
+        let guard = self.inner.read().await;
+        let matched = guard.values().find(|s| {
+            !is_expired(s, now)
+                && s.state != SessionState::Completed
+                && s.state != SessionState::Ended
+                && s.sender_tx.is_some()
+                && s.recipients.len() < 4
+                && constant_time_eq(&s.pairing_code, code)
+        });
+
+        match matched {
+            Some(s) => {
+                // Successful resolution clears failure streak for this IP
+                if let Some(ip) = client_ip {
+                    self.code_attempts.write().await.remove(&ip);
+                }
+                Ok(ResolveCodeResponse {
+                    session_id: s.id.clone(),
+                    recipient_token: s.recipient_token.clone(),
+                    label: s.label.clone(),
+                    expiry_policy: s.expiry_policy,
+                    expires_at_ms: s.expires_at_ms,
+                })
+            }
+            None => {
+                drop(guard);
+                self.record_code_failure(client_ip, now, MAX_FAILURES_IN_WINDOW, WINDOW_MS)
+                    .await;
+                Err(GENERIC_ERR)
+            }
+        }
+    }
+
+    async fn record_code_failure(
+        &self,
+        client_ip: Option<IpAddr>,
+        now: u64,
+        max_failures: u32,
+        window_ms: u64,
+    ) {
+        let Some(ip) = client_ip else { return };
+        let mut attempts = self.code_attempts.write().await;
+        // Opportunistic bound so map cannot grow without ceiling
+        if attempts.len() > 10_000 {
+            attempts.retain(|_, v| {
+                v.locked_until_ms > now || now.saturating_sub(v.window_start_ms) < window_ms
+            });
+        }
+        let entry = attempts.entry(ip).or_default();
+        if now.saturating_sub(entry.window_start_ms) >= window_ms {
+            entry.window_start_ms = now;
+            entry.failures = 0;
+        }
+        entry.failures = entry.failures.saturating_add(1);
+        if entry.failures >= max_failures {
+            let over = entry.failures - max_failures;
+            let lockout_secs = (30u64.saturating_mul(1u64 << over.min(4))).min(300);
+            entry.locked_until_ms = now + lockout_secs * 1000;
+        }
     }
 
     pub async fn get_public_info(&self, session_id: &str) -> Option<PublicSessionInfo> {
@@ -558,6 +674,20 @@ pub fn generate_token(byte_len: usize) -> String {
     out
 }
 
+fn generate_unique_pairing_code(sessions: &HashMap<String, Session>) -> String {
+    let mut rng = rand::rng();
+    for _ in 0..64 {
+        let num: u32 = rng.random_range(0..1_000_000);
+        let candidate = format!("{:06}", num);
+        let collision = sessions.values().any(|s| s.pairing_code == candidate);
+        if !collision {
+            return candidate;
+        }
+    }
+    // Fallback (statistically unreachable under MAX_GLOBAL_SESSIONS = 2,000)
+    format!("{:06}", rng.random_range(0..1_000_000))
+}
+
 fn constant_time_eq(a: &str, b: &str) -> bool {
     if a.len() != b.len() {
         return false;
@@ -714,5 +844,66 @@ mod tests {
 
         store.cleanup_sender_if_offline(&created.session_id, seq2).await;
         assert!(store.get_public_info(&created.session_id).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn pairing_code_resolves_active_session_and_enforces_lockout() {
+        let store = SessionStore::new();
+        let created = store
+            .create_session(ExpiryPolicy::Duration, Some(300), Some("Deck".into()), None)
+            .await
+            .unwrap();
+        assert_eq!(created.pairing_code.len(), 6);
+        assert!(created.pairing_code.bytes().all(|b| b.is_ascii_digit()));
+
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9));
+
+        // Before sender joins, code must not resolve (generic error)
+        let offline_err = store
+            .resolve_pairing_code(&created.pairing_code, Some(ip))
+            .await
+            .unwrap_err();
+        assert_eq!(offline_err.0, "invalid_code");
+
+        // Sender joins -> code now resolves to exact same session
+        let (s_tx, _s_rx) = mpsc::unbounded_channel();
+        store
+            .join_sender(&created.session_id, &created.sender_token, s_tx)
+            .await
+            .unwrap();
+
+        let resolved = store
+            .resolve_pairing_code(&created.pairing_code, Some(ip))
+            .await
+            .expect("should resolve active session");
+        assert_eq!(resolved.session_id, created.session_id);
+        assert_eq!(resolved.recipient_token, created.recipient_token);
+        assert_eq!(resolved.label.as_deref(), Some("Deck"));
+
+        // Brute force attempts trigger progressive lockout
+        let attacker = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 99));
+        for _ in 0..6 {
+            let err = store
+                .resolve_pairing_code("000000", Some(attacker))
+                .await
+                .unwrap_err();
+            assert_eq!(err.0, "invalid_code");
+        }
+        let locked = store
+            .resolve_pairing_code(&created.pairing_code, Some(attacker))
+            .await
+            .unwrap_err();
+        assert_eq!(locked.0, "rate_limited");
+
+        // Ending session immediately invalidates the code
+        store
+            .end_session(&created.session_id, &created.sender_token, "done")
+            .await
+            .unwrap();
+        let after_end = store
+            .resolve_pairing_code(&created.pairing_code, Some(ip))
+            .await
+            .unwrap_err();
+        assert_eq!(after_end.0, "invalid_code");
     }
 }

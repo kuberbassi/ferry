@@ -13,7 +13,9 @@ import {
   MAX_BUFFERED_AMOUNT,
   MAX_CONCURRENT_FILES,
   PROTOCOL_VERSION,
+  RouteDiagnostics,
   SessionLifecycle,
+  TransferDiagnostics,
 } from '../lib/protocol';
 import { LocalTransferItem } from '../lib/fileCollector';
 import {
@@ -22,13 +24,22 @@ import {
   revokeTransferSession,
   SignallingClient,
 } from '../lib/signalling';
-import { detectConnectionMode } from '../lib/rtcStats';
+import { detectRouteDiagnostics } from '../lib/rtcStats';
 import { createBgInterval } from '../lib/bgTimer';
+
+const EMPTY_ROUTE: RouteDiagnostics = {
+  mode: 'unknown',
+  localCandidateType: null,
+  remoteCandidateType: null,
+  relayProtocol: null,
+  roundTripTimeMs: null,
+};
 
 export interface SenderSessionState {
   lifecycle: SessionLifecycle;
   sessionId: string | null;
   senderToken: string | null;
+  pairingCode: string | null;
   shareUrl: string | null;
   expiresAtMs: number | null;
   expiryPolicy: ExpiryPolicy;
@@ -39,6 +50,7 @@ export interface SenderSessionState {
   speedBps: number;
   speedHistory: number[];
   errorMessage: string | null;
+  diagnostics: TransferDiagnostics;
 }
 
 export function useSenderSession(
@@ -51,6 +63,7 @@ export function useSenderSession(
     lifecycle: 'draft',
     sessionId: null,
     senderToken: null,
+    pairingCode: null,
     shareUrl: null,
     expiresAtMs: null,
     expiryPolicy,
@@ -61,6 +74,16 @@ export function useSenderSession(
     speedBps: 0,
     speedHistory: [],
     errorMessage: null,
+    diagnostics: {
+      route: EMPTY_ROUTE,
+      bufferedAmount: 0,
+      maxMessageSize: null,
+      senderQueueBps: 0,
+      receiverAckedBps: 0,
+      backpressureWaitMs: 0,
+      diskIoWaitMs: 0,
+      hashMs: 0,
+    },
   });
 
   const itemsRef = useRef<LocalTransferItem[]>(items);
@@ -80,11 +103,15 @@ export function useSenderSession(
   const activeWorkersRef = useRef(0);
   const fileSeqCounterRef = useRef(1);
   const bytesSinceSampleRef = useRef(0);
+  const ackedBytesSinceSampleRef = useRef(0);
   const lastSampleTsRef = useRef(performance.now());
   const stopStatsTimerRef = useRef<(() => void) | null>(null);
   const ackedBytesRef = useRef<Map<string, number>>(new Map());
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const activeStreamGenRef = useRef<Map<string, number>>(new Map());
+  const backpressureWaitMsRef = useRef(0);
+  const diskIoWaitMsRef = useRef(0);
+  const hashMsRef = useRef(0);
 
   const sendControl = useCallback((msg: DataControlMessage) => {
     const dc = dcRef.current;
@@ -158,12 +185,14 @@ export function useSenderSession(
     if (dc.bufferedAmount <= MAX_BUFFERED_AMOUNT || dc.readyState !== 'open') {
       return Promise.resolve();
     }
+    const waitStart = performance.now();
     return new Promise((resolve) => {
       let done = false;
       let stopPoll: (() => void) | null = null;
       const finish = () => {
         if (done) return;
         done = true;
+        backpressureWaitMsRef.current += performance.now() - waitStart;
         dc.removeEventListener('bufferedamountlow', finish);
         if (stopPoll) stopPoll();
         resolve();
@@ -274,11 +303,15 @@ export function useSenderSession(
           return;
         }
 
-        // Read a 2 MB batch from disk in one async call, then frame into 64 KB chunks
+        // Read a 4 MB batch from disk in one async call, then frame into SCTP-safe chunks
         const batchEnd = Math.min(offset + DISK_READ_SIZE, file.size);
+        const readStart = performance.now();
         const batchBuf = await file.slice(offset, batchEnd).arrayBuffer();
+        diskIoWaitMsRef.current += performance.now() - readStart;
         const batchBytes = new Uint8Array(batchBuf);
+        const hashStart = performance.now();
         hasher.update(batchBytes);
+        hashMsRef.current += performance.now() - hashStart;
 
         let batchPos = 0;
         while (batchPos < batchBytes.byteLength) {
@@ -449,16 +482,24 @@ export function useSenderSession(
         if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
           triggerIceRestart();
         } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-          detectConnectionMode(pc).then((mode) => {
-            setState((prev) => ({ ...prev, connectionMode: mode }));
+          detectRouteDiagnostics(pc).then((route) => {
+            setState((prev) => ({
+              ...prev,
+              connectionMode: route.mode,
+              diagnostics: { ...prev.diagnostics, route },
+            }));
           });
         }
       };
 
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'connected') {
-          detectConnectionMode(pc).then((mode) => {
-            setState((prev) => ({ ...prev, connectionMode: mode }));
+          detectRouteDiagnostics(pc).then((route) => {
+            setState((prev) => ({
+              ...prev,
+              connectionMode: route.mode,
+              diagnostics: { ...prev.diagnostics, route },
+            }));
           });
         } else if (pc.connectionState === 'failed') {
           triggerIceRestart();
@@ -482,26 +523,54 @@ export function useSenderSession(
         });
         broadcastManifest();
 
-        detectConnectionMode(pc).then((mode) => {
-          setState((prev) => ({ ...prev, connectionMode: mode }));
+        detectRouteDiagnostics(pc).then((route) => {
+          setState((prev) => ({
+            ...prev,
+            connectionMode: route.mode,
+            diagnostics: { ...prev.diagnostics, route },
+          }));
         });
 
         lastSampleTsRef.current = performance.now();
         bytesSinceSampleRef.current = 0;
+        ackedBytesSinceSampleRef.current = 0;
+        backpressureWaitMsRef.current = 0;
+        diskIoWaitMsRef.current = 0;
+        hashMsRef.current = 0;
         stopStatsTimerRef.current = createBgInterval(() => {
           const now = performance.now();
           const dt = Math.max(0.1, (now - lastSampleTsRef.current) / 1000);
-          const rawBps = bytesSinceSampleRef.current / dt;
-          const instantBps = Number.isFinite(rawBps) && rawBps >= 0 ? rawBps : 0;
+          const rawQueueBps = bytesSinceSampleRef.current / dt;
+          const rawAckBps = ackedBytesSinceSampleRef.current / dt;
+          const instantQueueBps = Number.isFinite(rawQueueBps) && rawQueueBps >= 0 ? rawQueueBps : 0;
+          const instantAckBps = Number.isFinite(rawAckBps) && rawAckBps >= 0 ? rawAckBps : 0;
           bytesSinceSampleRef.current = 0;
+          ackedBytesSinceSampleRef.current = 0;
           lastSampleTsRef.current = now;
+          const bufferedAmount = dcRef.current?.bufferedAmount ?? 0;
+          const maxMessageSize = pcRef.current?.sctp?.maxMessageSize ?? null;
           setState((prev) => {
-            const prevSafe = Number.isFinite(prev.speedBps) && prev.speedBps >= 0 ? prev.speedBps : 0;
-            const smoothed = prevSafe > 0 ? prevSafe * 0.65 + instantBps * 0.35 : instantBps;
+            const prevQueue = Number.isFinite(prev.diagnostics.senderQueueBps) ? prev.diagnostics.senderQueueBps : 0;
+            const prevAck = Number.isFinite(prev.diagnostics.receiverAckedBps) ? prev.diagnostics.receiverAckedBps : 0;
+            const smoothedQueue = prevQueue > 0 ? prevQueue * 0.65 + instantQueueBps * 0.35 : instantQueueBps;
+            const smoothedAck = prevAck > 0 ? prevAck * 0.65 + instantAckBps * 0.35 : instantAckBps;
+            // Drive visible speed from receiver-confirmed ACK throughput when flowing
+            const displayBps = smoothedAck > 0 ? smoothedAck : smoothedQueue;
+            const safeDisplay = Number.isFinite(displayBps) ? displayBps : 0;
             return {
               ...prev,
-              speedBps: Number.isFinite(smoothed) ? smoothed : 0,
-              speedHistory: [...prev.speedHistory.slice(-29), Number.isFinite(smoothed) ? smoothed : 0],
+              speedBps: safeDisplay,
+              speedHistory: [...prev.speedHistory.slice(-29), safeDisplay],
+              diagnostics: {
+                ...prev.diagnostics,
+                bufferedAmount,
+                maxMessageSize,
+                senderQueueBps: Number.isFinite(smoothedQueue) ? smoothedQueue : 0,
+                receiverAckedBps: Number.isFinite(smoothedAck) ? smoothedAck : 0,
+                backpressureWaitMs: Math.round(backpressureWaitMsRef.current),
+                diskIoWaitMs: Math.round(diskIoWaitMsRef.current),
+                hashMs: Math.round(hashMsRef.current),
+              },
             };
           });
         }, 500);
@@ -524,7 +593,10 @@ export function useSenderSession(
           } else if (msg.type === 'file_cancel') {
             cancelledFilesRef.current.add(msg.fileId);
           } else if (msg.type === 'chunk_ack') {
-            ackedBytesRef.current.set(msg.fileId, msg.ackedBytes);
+            const prevAck = ackedBytesRef.current.get(msg.fileId) ?? 0;
+            const delta = Math.max(0, msg.ackedBytes - prevAck);
+            ackedBytesRef.current.set(msg.fileId, Math.max(prevAck, msg.ackedBytes));
+            ackedBytesSinceSampleRef.current += delta;
           } else if (msg.type === 'file_ack') {
             setState((prev) => {
               const existing = prev.fileProgress[msg.fileId];
@@ -623,6 +695,7 @@ export function useSenderSession(
               lifecycle: 'waiting',
               sessionId: created.session_id,
               senderToken: created.sender_token,
+              pairingCode: created.pairing_code ?? null,
               shareUrl,
               expiresAtMs: created.expires_at_ms,
               expiryPolicy: created.expiry_policy,
@@ -731,6 +804,7 @@ export function useSenderSession(
       lifecycle: 'draft',
       sessionId: null,
       senderToken: null,
+      pairingCode: null,
       shareUrl: null,
       recipientConnected: false,
       connectionMode: 'unknown',

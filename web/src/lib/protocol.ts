@@ -1,10 +1,13 @@
 export const PROTOCOL_VERSION = 1;
 export const CHUNK_SIZE = 64 * 1024; // 64 KB SCTP-safe wire frame
-export const DISK_READ_SIZE = 2 * 1024 * 1024; // 2 MB disk read-ahead batch
+export const DISK_READ_SIZE = 4 * 1024 * 1024; // 4 MB disk read-ahead batch
+export const WRITE_BATCH_BYTES = 2 * 1024 * 1024; // 2 MB batched writable stream flush
+export const MAX_WRITE_QUEUE_BYTES = 16 * 1024 * 1024; // 16 MB receiver buffer ceiling
+export const SAFE_IN_MEMORY_LIMIT_BYTES = 512 * 1024 * 1024; // 512 MB cap for Blob fallback
 export const MAX_BUFFERED_AMOUNT = 8 * 1024 * 1024; // 8 MB ceiling to keep SCTP pipe saturated
 export const BUFFERED_LOW_THRESHOLD = 2 * 1024 * 1024; // 2 MB resume threshold
-export const ACK_INTERVAL_BYTES = 1024 * 1024; // 1 MB chunk acknowledgement & retention boundary
-export const MAX_CONCURRENT_FILES = 3; // Parallel file transfers
+export const ACK_INTERVAL_BYTES = 2 * 1024 * 1024; // 2 MB chunk acknowledgement & retention boundary
+export const MAX_CONCURRENT_FILES = 1; // Sequential single-file avoids contention on large files
 export const FRAME_MAGIC = 0x46525931; // "FRY1"
 export const FRAME_HEADER_BYTES = 20;
 
@@ -21,6 +24,25 @@ export type SessionLifecycle =
   | 'failed';
 
 export type ConnectionMode = 'unknown' | 'direct' | 'relayed';
+
+export interface RouteDiagnostics {
+  mode: ConnectionMode;
+  localCandidateType: string | null;
+  remoteCandidateType: string | null;
+  relayProtocol: string | null;
+  roundTripTimeMs: number | null;
+}
+
+export interface TransferDiagnostics {
+  route: RouteDiagnostics;
+  bufferedAmount: number;
+  maxMessageSize: number | null;
+  senderQueueBps: number;
+  receiverAckedBps: number;
+  backpressureWaitMs: number;
+  diskIoWaitMs: number;
+  hashMs: number;
+}
 
 export interface TransferFile {
   id: string;
@@ -189,7 +211,7 @@ export function formatSpeed(bytesPerSec: number): string {
 
 export function formatEta(remainingBytes: number, bytesPerSec: number): string {
   if (!Number.isFinite(bytesPerSec) || bytesPerSec < 1024 || remainingBytes <= 0) {
-    return '—';
+    return '-';
   }
   const secs = Math.ceil(remainingBytes / bytesPerSec);
   if (secs < 60) return `${secs}s`;

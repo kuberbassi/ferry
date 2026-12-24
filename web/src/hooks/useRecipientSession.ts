@@ -8,9 +8,13 @@ import {
   decodeChunkFrame,
   FileProgressState,
   PROTOCOL_VERSION,
+  RouteDiagnostics,
+  SAFE_IN_MEMORY_LIMIT_BYTES,
   sanitizeRelativePath,
   SessionLifecycle,
+  TransferDiagnostics,
   TransferFile,
+  WRITE_BATCH_BYTES,
 } from '../lib/protocol';
 import {
   fetchClientConfig,
@@ -18,7 +22,7 @@ import {
   PublicSessionInfo,
   SignallingClient,
 } from '../lib/signalling';
-import { detectConnectionMode } from '../lib/rtcStats';
+import { detectRouteDiagnostics } from '../lib/rtcStats';
 import { createBgInterval } from '../lib/bgTimer';
 import {
   clearResumeFile,
@@ -28,12 +32,24 @@ import {
   saveResumeBlock,
 } from '../lib/resumeStore';
 
+const EMPTY_ROUTE: RouteDiagnostics = {
+  mode: 'unknown',
+  localCandidateType: null,
+  remoteCandidateType: null,
+  relayProtocol: null,
+  roundTripTimeMs: null,
+};
+
 interface IncomingFileWriter {
   fileId: string;
   meta: TransferFile;
   hasher: ReturnType<typeof sha256.create>;
   receivedBytes: number;
+  savedBytes: number;
+  lastAckedBytes: number;
   resumedFromBytes: number;
+  writeBatchChunks: Uint8Array[];
+  writeBatchBytes: number;
   pendingBlockChunks: Uint8Array[];
   pendingBlockBytes: number;
   nextBlockIdx: number;
@@ -53,6 +69,7 @@ export interface RecipientSessionState {
   speedHistory: number[];
   errorMessage: string | null;
   directoryMode: boolean;
+  diagnostics: TransferDiagnostics;
 }
 
 export function useRecipientSession(sessionId: string, recipientToken: string) {
@@ -68,6 +85,16 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
     speedHistory: [],
     errorMessage: null,
     directoryMode: false,
+    diagnostics: {
+      route: EMPTY_ROUTE,
+      bufferedAmount: 0,
+      maxMessageSize: null,
+      senderQueueBps: 0,
+      receiverAckedBps: 0,
+      backpressureWaitMs: 0,
+      diskIoWaitMs: 0,
+      hashMs: 0,
+    },
   });
 
   const signallingRef = useRef<SignallingClient | null>(null);
@@ -87,6 +114,8 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
   const lastProgressUiRef = useRef(0);
   const stopStatsTimerRef = useRef<(() => void) | null>(null);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const diskIoWaitMsRef = useRef(0);
+  const hashMsRef = useRef(0);
 
   const sendControl = useCallback((msg: DataControlMessage) => {
     const dc = dcRef.current;
@@ -132,16 +161,45 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
     return fileHandle.createWritable();
   };
 
+  const flushWriteBatch = useCallback(async (writer: IncomingFileWriter) => {
+    if (!writer.writable || writer.writeBatchBytes === 0) return;
+    const merged = new Uint8Array(writer.writeBatchBytes);
+    let pos = 0;
+    for (const part of writer.writeBatchChunks) {
+      merged.set(part, pos);
+      pos += part.byteLength;
+    }
+    const batchLen = writer.writeBatchBytes;
+    writer.writeBatchChunks = [];
+    writer.writeBatchBytes = 0;
+    const writeStart = performance.now();
+    await writer.writable.write(merged as unknown as BufferSource);
+    diskIoWaitMsRef.current += performance.now() - writeStart;
+    writer.savedBytes += batchLen;
+    if (writer.savedBytes - writer.lastAckedBytes >= ACK_INTERVAL_BYTES) {
+      writer.lastAckedBytes = writer.savedBytes;
+      sendControl({
+        v: PROTOCOL_VERSION,
+        type: 'chunk_ack',
+        fileId: writer.fileId,
+        ackedBytes: writer.savedBytes,
+      });
+    }
+  }, [sendControl]);
+
   const finalizeFile = useCallback(
     async (fileId: string, expectedSha256: string, expectedTotal: number) => {
       const writer = writersRef.current.get(fileId);
       if (!writer) return;
 
+      if (writer.writable && writer.writeBatchBytes > 0) {
+        await flushWriteBatch(writer);
+      }
+
       let fullChunks: BlobPart[] = writer.chunks;
       let actualSha256: string;
 
       if (writer.resumedFromBytes > 0 && !writer.writable) {
-        // Reconstruct full file from IndexedDB retained blocks + newly received chunks
         const retainedBlocks = await readResumeBlocks(sessionId, fileId);
         const fullHasher = sha256.create();
         for (const block of retainedBlocks) {
@@ -161,13 +219,16 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
       const matches = actualSha256 === expectedSha256 && writer.receivedBytes === expectedTotal;
 
       if (writer.writable) {
+        const closeStart = performance.now();
         await writer.writable.close();
+        diskIoWaitMsRef.current += performance.now() - closeStart;
       } else if (matches) {
         triggerBlobDownload(writer.meta, fullChunks);
       }
 
       writer.chunks = [];
       writer.pendingBlockChunks = [];
+      writer.writeBatchChunks = [];
       writersRef.current.delete(fileId);
       await clearResumeFile(sessionId, fileId);
       if (matches) {
@@ -256,6 +317,28 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
           let writable: FileSystemWritableFileStream | null = null;
           if (dirHandleRef.current) {
             writable = await openDirectoryWritable(dirHandleRef.current, meta.relativePath);
+          } else if (meta.size > SAFE_IN_MEMORY_LIMIT_BYTES) {
+            sendControl({
+              v: PROTOCOL_VERSION,
+              type: 'file_cancel',
+              fileId: msg.fileId,
+            });
+            setState((prev) => ({
+              ...prev,
+              lifecycle: 'waiting',
+              errorMessage: `“${meta.name}” exceeds the ${Math.round(SAFE_IN_MEMORY_LIMIT_BYTES / (1024 * 1024))} MB safe in-memory browser limit. Use “Save to Folder” in a Chromium desktop browser to stream directly to disk.`,
+              fileProgress: {
+                ...prev.fileProgress,
+                [msg.fileId]: {
+                  fileId: msg.fileId,
+                  bytesTransferred: 0,
+                  totalBytes: meta.size,
+                  status: 'failed',
+                  error: 'Use Save to Folder for large files.',
+                },
+              },
+            }));
+            return;
           }
 
           const startOffset = !writable ? msg.startOffset : 0;
@@ -267,7 +350,11 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
             meta,
             hasher: sha256.create(),
             receivedBytes: startOffset,
+            savedBytes: startOffset,
+            lastAckedBytes: startOffset,
             resumedFromBytes: startOffset,
+            writeBatchChunks: [],
+            writeBatchBytes: 0,
             pendingBlockChunks: [],
             pendingBlockBytes: 0,
             nextBlockIdx,
@@ -336,9 +423,17 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
       const writer = writersRef.current.get(fileId);
       if (!writer) return;
 
+      const hashStart = performance.now();
       writer.hasher.update(frame.payload);
+      hashMsRef.current += performance.now() - hashStart;
+
       if (writer.writable) {
-        await writer.writable.write(frame.payload as unknown as BufferSource);
+        const copy = new Uint8Array(frame.payload);
+        writer.writeBatchChunks.push(copy);
+        writer.writeBatchBytes += copy.byteLength;
+        if (writer.writeBatchBytes >= WRITE_BATCH_BYTES) {
+          await flushWriteBatch(writer);
+        }
       } else {
         const copy = new Uint8Array(frame.payload);
         writer.chunks.push(copy);
@@ -365,6 +460,8 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
             acked,
             writer.meta.size
           );
+          writer.savedBytes = acked;
+          writer.lastAckedBytes = acked;
           sendControl({
             v: PROTOCOL_VERSION,
             type: 'chunk_ack',
@@ -455,8 +552,12 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
           sawIceDisconnect = true;
         } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
           reconnectAttemptRef.current = 0;
-          detectConnectionMode(pc).then((mode) => {
-            setState((prev) => ({ ...prev, connectionMode: mode }));
+          detectRouteDiagnostics(pc).then((route) => {
+            setState((prev) => ({
+              ...prev,
+              connectionMode: route.mode,
+              diagnostics: { ...prev.diagnostics, route },
+            }));
           });
 
           // If ICE recovered on the same open DataChannel after a Wi-Fi/cellular switch,
@@ -498,8 +599,12 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
             },
           });
 
-          detectConnectionMode(pc).then((mode) => {
-            setState((prev) => ({ ...prev, connectionMode: mode }));
+          detectRouteDiagnostics(pc).then((route) => {
+            setState((prev) => ({
+              ...prev,
+              connectionMode: route.mode,
+              diagnostics: { ...prev.diagnostics, route },
+            }));
           });
 
           // Automatically resume any pending files from IndexedDB / memory offset
@@ -527,6 +632,8 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
 
           lastSampleTsRef.current = performance.now();
           bytesSinceSampleRef.current = 0;
+          diskIoWaitMsRef.current = 0;
+          hashMsRef.current = 0;
           stopStatsTimerRef.current = createBgInterval(() => {
             const now = performance.now();
             const dt = Math.max(0.1, (now - lastSampleTsRef.current) / 1000);
@@ -534,7 +641,7 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
             const instantBps = Number.isFinite(rawBps) && rawBps >= 0 ? rawBps : 0;
             bytesSinceSampleRef.current = 0;
             lastSampleTsRef.current = now;
-          setState((prev) => {
+            setState((prev) => {
               const prevSafe = Number.isFinite(prev.speedBps) && prev.speedBps >= 0 ? prev.speedBps : 0;
               const smoothed = prevSafe > 0 ? prevSafe * 0.65 + instantBps * 0.35 : instantBps;
               const safeOut = Number.isFinite(smoothed) ? smoothed : 0;
@@ -542,6 +649,12 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
                 ...prev,
                 speedBps: safeOut,
                 speedHistory: [...prev.speedHistory.slice(-29), safeOut],
+                diagnostics: {
+                  ...prev.diagnostics,
+                  receiverAckedBps: safeOut,
+                  diskIoWaitMs: Math.round(diskIoWaitMsRef.current),
+                  hashMs: Math.round(hashMsRef.current),
+                },
               };
             });
           }, 500);

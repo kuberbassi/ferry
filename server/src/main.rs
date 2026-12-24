@@ -66,6 +66,11 @@ struct CreateSessionRequest {
     label: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct ResolveCodeRequest {
+    code: String,
+}
+
 #[derive(Debug, Serialize)]
 struct ErrorBody {
     code: String,
@@ -102,6 +107,7 @@ async fn main() {
         .route("/health", get(health_handler))
         .route("/api/config", get(config_handler))
         .route("/api/sessions", post(create_session_handler))
+        .route("/api/sessions/resolve-code", post(resolve_code_handler))
         .route("/api/sessions/{id}", get(get_session_handler))
         .route("/api/sessions/{id}", delete(delete_session_handler))
         .route("/ws", get(ws_handler));
@@ -302,6 +308,38 @@ async fn create_session_handler(
                 StatusCode::TOO_MANY_REQUESTS
             } else {
                 StatusCode::SERVICE_UNAVAILABLE
+            };
+            (
+                status,
+                Json(ErrorBody {
+                    code: code.to_string(),
+                    message: msg.to_string(),
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn resolve_code_handler(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(payload): Json<ResolveCodeRequest>,
+) -> impl IntoResponse {
+    let client_ip = extract_client_ip(&headers, addr.ip());
+    let cleaned = payload.code.trim();
+    match state
+        .store
+        .resolve_pairing_code(cleaned, Some(client_ip))
+        .await
+    {
+        Ok(res) => (StatusCode::OK, Json(serde_json::to_value(res).unwrap())).into_response(),
+        Err((code, msg)) => {
+            let status = if code == "rate_limited" {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::NOT_FOUND
             };
             (
                 status,

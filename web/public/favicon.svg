@@ -1,30 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Ferry">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 500" role="img" aria-label="Ferry">
   <defs>
-    <linearGradient id="appleBg" x1="0.1" y1="0" x2="0.2" y2="1">
-      <stop offset="0" stop-color="#38BDF8"/>
-      <stop offset="0.46" stop-color="#0071E3"/>
-      <stop offset="1" stop-color="#082870"/>
+    <linearGradient id="upper" x1="95" y1="100" x2="510" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#36D7F4"/>
+      <stop offset=".48" stop-color="#258BFA"/>
+      <stop offset="1" stop-color="#08CFE5"/>
     </linearGradient>
-    <radialGradient id="topGlow" cx="0.5" cy="0.06" r="0.65">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.34"/>
-      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0.08"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
-    </radialGradient>
-    <clipPath id="squircleClip">
-      <rect x="8" y="8" width="496" height="496" rx="116"/>
-    </clipPath>
+    <linearGradient id="lower" x1="100" y1="260" x2="425" y2="455" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#35D4F2"/>
+      <stop offset=".5" stop-color="#648BFA"/>
+      <stop offset="1" stop-color="#A56AF4"/>
+    </linearGradient>
   </defs>
-  <rect x="8" y="8" width="496" height="496" rx="116" fill="url(#appleBg)"/>
-  <g clip-path="url(#squircleClip)">
-    <rect x="8" y="8" width="496" height="496" fill="url(#topGlow)"/>
-  </g>
-  <rect x="9.5" y="9.5" width="493" height="493" rx="114.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="3"/>
-  <g transform="translate(64, 104) scale(0.64)" fill="#ffffff">
-    <path d="M446 18 C454 63 467 76 512 84 C467 92 454 105 446 150 C438 105 425 92 380 84 C425 76 438 63 446 18 Z"/>
-    <path d="M89 358 C56 294 38 198 92 114 C146 32 278 14 398 66 C304 42 210 60 148 130 C96 188 86 276 89 358 Z"/>
-    <path d="M216 186 C252 172 298 166 336 168 C356 170 368 178 384 198 C350 200 304 206 246 221 C254 205 256 196 216 186 Z"/>
-    <path d="M106 359 C130 318 154 282 177 258 C185 250 198 245 216 240 C272 225 344 212 398 214 C418 215 430 220 444 231 L475 255 L450 256 L422 237 C382 235 330 242 276 254 C266 257 258 264 250 276 L232 305 C192 319 148 338 106 359 Z"/>
-    <path d="M174 349 C292 296 440 264 579 271 C583 271 584 274 581 277 C548 317 516 356 486 400 C448 400 412 388 368 370 C306 344 242 338 174 349 Z"/>
-    <path d="M13 447 C72 386 134 358 194 362 C252 366 308 400 370 410 C426 420 482 414 534 401 C488 448 432 468 374 462 C314 456 260 412 196 402 C136 392 74 408 13 447 Z"/>
-  </g>
+  <path fill="url(#upper)" d="M 92 438 C 107 365, 117 291, 147 221 C 181 142, 244 101, 322 101 H 507 C 516 101, 520 108, 516 116 C 497 157, 478 186, 453 204 C 431 220, 404 225, 368 225 H 279 C 225 225, 184 250, 154 294 C 127 334, 109 391, 92 438 Z"/>
+  <path fill="url(#lower)" d="M 92 438 C 111 365, 135 315, 171 283 C 201 257, 237 246, 280 246 H 433 C 442 246, 446 253, 441 262 C 424 296, 405 322, 382 339 C 361 355, 337 360, 307 360 H 260 C 214 360, 176 379, 143 411 C 124 429, 107 450, 91 474 C 85 483, 76 478, 79 467 C 82 456, 87 446, 92 438 Z"/>
 </svg>

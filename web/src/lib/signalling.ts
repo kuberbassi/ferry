@@ -18,6 +18,15 @@ export interface CreateSessionResponse {
   session_id: string;
   sender_token: string;
   recipient_token: string;
+  pairing_code: string;
+  expiry_policy: ExpiryPolicy;
+  expires_at_ms: number | null;
+}
+
+export interface ResolveCodeResponse {
+  session_id: string;
+  recipient_token: string;
+  label: string | null;
   expiry_policy: ExpiryPolicy;
   expires_at_ms: number | null;
 }
@@ -105,6 +114,19 @@ export async function createTransferSession(params: {
   if (!res.ok) {
     const err = await res.json().catch(() => ({ message: 'Could not create transfer session' }));
     throw new Error(err.message || 'Could not create transfer session');
+  }
+  return res.json();
+}
+
+export async function resolvePairingCode(code: string): Promise<ResolveCodeResponse> {
+  const res = await fetch(`${API_BASE}/api/sessions/resolve-code`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: code.replace(/\D/g, '').slice(0, 6) }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ message: 'Invalid or expired pairing code.' }));
+    throw new Error(err.message || 'Invalid or expired pairing code.');
   }
   return res.json();
 }

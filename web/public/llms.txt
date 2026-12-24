@@ -1,8 +1,8 @@
 # Ferry
 
-> Big files. One scan. Zero storage. Browser-to-browser WebRTC file transfer, with optional TURN relay.
+> Send files. Directly. Browser-to-browser WebRTC file transfer with zero cloud storage.
 
-Ferry is a temporary, no-account web app and installable PWA for sending large files, multi-file collections, and folders between browsers over encrypted WebRTC data channels, with an optional TURN relay.
+Ferry is an ephemeral, no-account web app and installable PWA for sending large files, multi-file collections, and folders directly between browsers over encrypted WebRTC data channels, with an optional TURN relay fallback.
 
 - Website: https://ferry.kuberbassi.com
 - Creator: Kuber Bassi (https://kuberbassi.com)
@@ -12,7 +12,7 @@ Ferry is a temporary, no-account web app and installable PWA for sending large f
 
 ## Core Pages
 
-- [Home](https://ferry.kuberbassi.com/): Select files or folders (or share into the installed Android or Windows PWA via the system Share menu; install with Microsoft Edge on Windows), create a temporary session, and share via QR code or link.
-- [Privacy Policy](https://ferry.kuberbassi.com/privacy): Explains zero permanent file storage, temporary signalling metadata, URL-fragment access keys, on-device IndexedDB resume/share handoff, and TURN relay handling.
-- [Terms of Use](https://ferry.kuberbassi.com/terms): Explains sender availability requirements, browser constraints, and integrity verification.
+- [Home](https://ferry.kuberbassi.com/): Select files or folders (or share into the installed Android or Windows PWA via the system Share menu), create a temporary session, and share via QR code, link, or 6-digit pairing code.
+- [Privacy Policy](https://ferry.kuberbassi.com/privacy): Explains zero server file storage, CSPRNG pairing codes with rate limiting, URL-fragment access keys, on-device IndexedDB resume/share handoff, local-only diagnostics, and transient TURN relays.
+- [Terms of Use](https://ferry.kuberbassi.com/terms): Explains sender availability requirements, large-file browser constraints (512 MB safe in-memory cap without direct disk streaming), and SHA-256 integrity verification.
 - [Full Documentation](https://ferry.kuberbassi.com/llms-full.txt): Complete technical and architectural reference.

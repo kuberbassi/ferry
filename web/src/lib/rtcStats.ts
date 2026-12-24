@@ -1,27 +1,51 @@
-import { ConnectionMode } from './protocol';
+import { ConnectionMode, RouteDiagnostics } from './protocol';
 
 /**
  * Inspects RTCPeerConnection stats to honestly report whether traffic is
- * flowing directly peer-to-peer or through a TURN relay.
+ * flowing directly peer-to-peer or through a TURN relay, plus route details
+ * for the optional diagnostics panel.
  */
-export async function detectConnectionMode(pc: RTCPeerConnection): Promise<ConnectionMode> {
+export async function detectRouteDiagnostics(
+  pc: RTCPeerConnection
+): Promise<RouteDiagnostics> {
+  const empty: RouteDiagnostics = {
+    mode: 'unknown',
+    localCandidateType: null,
+    remoteCandidateType: null,
+    relayProtocol: null,
+    roundTripTimeMs: null,
+  };
+
   try {
     const stats = await pc.getStats();
     let selectedPairId: string | null = null;
-    const candidateTypes = new Map<string, string>();
+    const candidates = new Map<
+      string,
+      { candidateType?: string; relayProtocol?: string }
+    >();
 
     stats.forEach((report) => {
       if (report.type === 'transport' && report.selectedCandidatePairId) {
         selectedPairId = report.selectedCandidatePairId;
       }
       if (report.type === 'local-candidate' || report.type === 'remote-candidate') {
-        if (report.id && report.candidateType) {
-          candidateTypes.set(report.id, report.candidateType);
+        if (report.id) {
+          candidates.set(report.id, {
+            candidateType: report.candidateType,
+            relayProtocol: report.relayProtocol,
+          });
         }
       }
     });
 
-    let activePair: { localCandidateId?: string; remoteCandidateId?: string } | undefined;
+    let activePair:
+      | {
+          localCandidateId?: string;
+          remoteCandidateId?: string;
+          currentRoundTripTime?: number;
+        }
+      | undefined;
+
     for (const report of stats.values()) {
       if (report.type === 'candidate-pair') {
         if (
@@ -34,23 +58,46 @@ export async function detectConnectionMode(pc: RTCPeerConnection): Promise<Conne
       }
     }
 
-    if (!activePair) return 'unknown';
+    if (!activePair) return empty;
 
-    const localType = activePair.localCandidateId
-      ? candidateTypes.get(activePair.localCandidateId)
+    const local = activePair.localCandidateId
+      ? candidates.get(activePair.localCandidateId)
       : undefined;
-    const remoteType = activePair.remoteCandidateId
-      ? candidateTypes.get(activePair.remoteCandidateId)
+    const remote = activePair.remoteCandidateId
+      ? candidates.get(activePair.remoteCandidateId)
       : undefined;
 
+    const localType = local?.candidateType ?? null;
+    const remoteType = remote?.candidateType ?? null;
+    const relayProtocol = local?.relayProtocol ?? remote?.relayProtocol ?? null;
+    const roundTripTimeMs =
+      typeof activePair.currentRoundTripTime === 'number' &&
+      Number.isFinite(activePair.currentRoundTripTime)
+        ? Math.round(activePair.currentRoundTripTime * 1000)
+        : null;
+
+    let mode: ConnectionMode = 'unknown';
     if (localType === 'relay' || remoteType === 'relay') {
-      return 'relayed';
+      mode = 'relayed';
+    } else if (localType || remoteType) {
+      mode = 'direct';
     }
-    if (localType || remoteType) {
-      return 'direct';
-    }
-    return 'unknown';
+
+    return {
+      mode,
+      localCandidateType: localType,
+      remoteCandidateType: remoteType,
+      relayProtocol,
+      roundTripTimeMs,
+    };
   } catch {
-    return 'unknown';
+    return empty;
   }
+}
+
+export async function detectConnectionMode(
+  pc: RTCPeerConnection
+): Promise<ConnectionMode> {
+  const diag = await detectRouteDiagnostics(pc);
+  return diag.mode;
 }

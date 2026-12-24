@@ -2,6 +2,46 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* =========================================================
+   Ferry Design Tokens | Bricolage Grotesque + DM Sans
+   ========================================================= */
+:root {
+  --font-display: "Bricolage Grotesque", "DM Sans", system-ui, sans-serif;
+  --font-body: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+
+  --ferry-primary: #3b6ef5;
+  --ferry-primary-hover: #2d5be3;
+  --ferry-ink: #111827;
+  --ferry-ink-soft: #64748b;
+  --ferry-card: #ffffff;
+  --ferry-card-well: #f2f5ff;
+  --ferry-card-border: rgba(17, 24, 39, 0.06);
+  --ferry-card-shadow:
+    0 24px 60px -18px rgba(30, 58, 138, 0.28),
+    0 6px 20px -6px rgba(30, 58, 138, 0.14);
+
+  --ferry-grain-opacity: 0.34;
+  --motion-quick: 180ms;
+  --motion-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.dark {
+  --ferry-primary: #4c7cf3;
+  --ferry-primary-hover: #628ff8;
+  --ferry-ink: #f4f4f5;
+  --ferry-ink-soft: #a1a1aa;
+  /* Pure neutral graphite blackish-gray base replacing white */
+  --ferry-card: #18181b;
+  --ferry-card-well: #121215;
+  --ferry-card-border: rgba(255, 255, 255, 0.09);
+  --ferry-card-shadow:
+    0 26px 64px -16px rgba(0, 0, 0, 0.78),
+    0 0 0 1px rgba(255, 255, 255, 0.05);
+
+  --ferry-grain-opacity: 0.28;
+}
+
 @layer base {
   html,
   body {
@@ -10,14 +50,28 @@
   }
 
   body {
-    font-family: "SF Pro Display", "SF Pro Text", "Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    font-family: var(--font-body);
+    color: var(--ferry-ink);
+    background-color: #6b8ef2;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    font-feature-settings: "cv02" 1, "cv03" 1, "cv04" 1, "cv11" 1, "kern" 1;
+  }
+
+  .dark body {
+    background-color: #16244f;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
   }
 
   code, pre, .font-mono {
-    font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+    font-family: var(--font-mono);
+  }
+
+  :focus-visible {
+    outline: 2px solid #3b6ef5;
+    outline-offset: 2px;
   }
 }
 
@@ -25,169 +79,215 @@
   font-variant-numeric: tabular-nums;
 }
 
-.apple-hero-title {
-  letter-spacing: -0.025em;
-  line-height: 1.07;
+/* =========================================================
+   Vivid Noisy Gradient Canvas (same blue hue in light & dark)
+   ========================================================= */
+.ferry-gradient-canvas {
+  background:
+    radial-gradient(92% 72% at 50% 106%, #c6e3ff 0%, rgba(198, 227, 255, 0) 60%),
+    radial-gradient(62% 62% at 6% 10%, #4666f0 0%, rgba(70, 102, 240, 0) 58%),
+    radial-gradient(62% 60% at 94% 12%, #5576f6 0%, rgba(85, 118, 246, 0) 56%),
+    radial-gradient(58% 58% at 18% 68%, #6e94fb 0%, rgba(110, 148, 251, 0) 55%),
+    radial-gradient(66% 58% at 86% 80%, #86aaff 0%, rgba(134, 170, 255, 0) 58%),
+    linear-gradient(178deg, #5273f2 0%, #7194f9 48%, #a6c4ff 100%);
 }
 
-.apple-body {
-  letter-spacing: -0.022em;
-  line-height: 1.47;
+.dark .ferry-gradient-canvas {
+  background:
+    radial-gradient(92% 72% at 50% 106%, #2f4ca8 0%, rgba(47, 76, 168, 0) 62%),
+    radial-gradient(62% 62% at 6% 10%, #1c3178 0%, rgba(28, 49, 120, 0) 58%),
+    radial-gradient(62% 60% at 94% 12%, #243d8f 0%, rgba(36, 61, 143, 0) 56%),
+    radial-gradient(58% 58% at 18% 68%, #213782 0%, rgba(33, 55, 130, 0) 55%),
+    linear-gradient(178deg, #162354 0%, #1e3375 48%, #2a4699 100%);
 }
 
-.apple-nav-link {
-  font-size: 12px;
-  letter-spacing: -0.12px;
+.ferry-grain-overlay {
+  pointer-events: none;
+  opacity: var(--ferry-grain-opacity);
+  mix-blend-mode: soft-light;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.78' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncR type='linear' slope='2.2' intercept='-0.6'/%3E%3CfeFuncG type='linear' slope='2.2' intercept='-0.6'/%3E%3CfeFuncB type='linear' slope='2.2' intercept='-0.6'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23g)'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 160px 160px;
+}
+
+.dark .ferry-grain-overlay {
+  mix-blend-mode: overlay;
 }
 
 /* =========================================================
-   GPU-Optimized Liquid Glass Surface System
+   Clean Elevated Card Surface (White / Graphite Blackish-Gray)
    ========================================================= */
+.ferry-card,
+.frosted-card,
 .liquid-glass {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(20px) saturate(165%);
-  -webkit-backdrop-filter: blur(20px) saturate(165%);
-  border: 1px solid rgba(0, 0, 0, 0.065);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 1px 2px rgba(0, 0, 0, 0.04),
-    0 10px 28px rgba(0, 0, 0, 0.055);
+  background: var(--ferry-card);
+  border: 1px solid var(--ferry-card-border);
+  box-shadow: var(--ferry-card-shadow);
   transform: translateZ(0);
-  contain: layout style;
 }
 
-.dark .liquid-glass {
-  background: linear-gradient(
-    145deg,
-    rgba(39, 39, 44, 0.66) 0%,
-    rgba(22, 23, 28, 0.54) 100%
-  );
-  backdrop-filter: blur(22px) saturate(175%);
-  -webkit-backdrop-filter: blur(22px) saturate(175%);
-  border: 1px solid rgba(255, 255, 255, 0.13);
+.ferry-card-well {
+  background: var(--ferry-card-well);
+}
+
+.ferry-nav-pill {
+  background: rgba(255, 255, 255, 0.96);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.2),
-    inset 0 -1px 1px rgba(0, 0, 0, 0.35),
-    0 18px 44px rgba(0, 0, 0, 0.5);
+    0 12px 34px -10px rgba(30, 58, 138, 0.24),
+    0 2px 6px rgba(30, 58, 138, 0.08);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
+.dark .ferry-nav-pill {
+  background: rgba(24, 24, 27, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.72);
+}
+
+.ferry-pill,
+.frosted-pill,
 .liquid-glass-pill {
-  background: rgba(255, 255, 255, 0.9);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 1px 3px rgba(0, 0, 0, 0.05);
-  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+  background: #ffffff;
+  border: 1px solid rgba(17, 24, 39, 0.1);
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.05);
+  transition:
+    background-color var(--motion-quick) ease,
+    border-color var(--motion-quick) ease,
+    box-shadow var(--motion-quick) ease,
+    transform 240ms var(--motion-spring);
 }
 
-button.liquid-glass-pill:hover,
-a.liquid-glass-pill:hover {
-  background: rgba(255, 255, 255, 1);
-  border-color: rgba(0, 0, 0, 0.14);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 1),
-    0 4px 12px rgba(0, 0, 0, 0.08);
-}
-
+.dark .ferry-pill,
+.dark .frosted-pill,
 .dark .liquid-glass-pill {
-  background: rgba(44, 44, 50, 0.68);
-  backdrop-filter: blur(16px) saturate(165%);
-  -webkit-backdrop-filter: blur(16px) saturate(165%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    0 4px 14px rgba(0, 0, 0, 0.35);
+  background: #232327;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f4f4f5;
+  box-shadow: none;
 }
 
-.dark button.liquid-glass-pill:hover,
-.dark a.liquid-glass-pill:hover {
-  background: rgba(68, 68, 78, 0.82);
-  border-color: rgba(255, 255, 255, 0.26);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    0 6px 18px rgba(0, 0, 0, 0.45);
+button.ferry-pill:hover:not(:disabled),
+button.frosted-pill:hover:not(:disabled),
+button.liquid-glass-pill:hover:not(:disabled),
+a.frosted-pill:hover {
+  border-color: rgba(59, 110, 245, 0.35);
+  box-shadow: 0 6px 16px -6px rgba(59, 110, 245, 0.25);
 }
 
-/* GPU-cheap Radial Aurora Backdrop (zero expensive blur() passes) */
-.aurora-backdrop {
-  background:
-    radial-gradient(640px circle at 12% 8%, rgba(56, 189, 248, 0.14), transparent 60%),
-    radial-gradient(580px circle at 88% 35%, rgba(129, 140, 248, 0.12), transparent 60%),
-    radial-gradient(640px circle at 48% 92%, rgba(52, 211, 153, 0.09), transparent 60%);
+.dark button.ferry-pill:hover:not(:disabled),
+.dark button.frosted-pill:hover:not(:disabled),
+.dark button.liquid-glass-pill:hover:not(:disabled) {
+  background: #2d2d32;
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: none;
 }
 
-.dark .aurora-backdrop {
-  background:
-    radial-gradient(640px circle at 12% 8%, rgba(14, 165, 233, 0.18), transparent 60%),
-    radial-gradient(580px circle at 88% 35%, rgba(99, 102, 241, 0.15), transparent 60%),
-    radial-gradient(640px circle at 48% 92%, rgba(41, 151, 255, 0.1), transparent 60%);
-}
-
+.btn-primary,
 .liquid-btn-primary {
-  background: linear-gradient(180deg, #1a8cff 0%, #0066cc 100%);
-  box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.45),
-    0 8px 20px rgba(0, 102, 204, 0.3);
-  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.22s ease, filter 0.2s ease;
+  background: var(--ferry-primary);
+  color: #ffffff;
+  box-shadow: 0 8px 20px -6px rgba(59, 110, 245, 0.52);
+  transition:
+    background-color var(--motion-quick) ease,
+    transform 260ms var(--motion-spring),
+    box-shadow var(--motion-quick) ease;
 }
 
-.liquid-btn-primary:hover {
-  background: linear-gradient(180deg, #2997ff 0%, #0071e3 100%);
+.btn-primary:hover:not(:disabled),
+.liquid-btn-primary:hover:not(:disabled) {
+  background: var(--ferry-primary-hover);
   transform: translateY(-1px);
-  box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.55),
-    0 10px 24px rgba(0, 113, 227, 0.4);
+  box-shadow: 0 12px 24px -8px rgba(59, 110, 245, 0.62);
 }
 
-.liquid-btn-primary:active {
-  transform: scale(0.96);
+.btn-primary:active:not(:disabled),
+.liquid-btn-primary:active:not(:disabled) {
+  transform: scale(0.95);
 }
 
-@keyframes airDropRipple {
-  0% {
-    transform: scale(0.84);
-    opacity: 0.55;
-  }
-  100% {
-    transform: scale(2.1);
-    opacity: 0;
-  }
-}
-
-@keyframes scanSweep {
-  0% {
-    transform: translateY(-100%);
-    opacity: 0;
-  }
-  20% {
-    opacity: 0.55;
-  }
-  80% {
-    opacity: 0.55;
-  }
-  100% {
-    transform: translateY(420%);
-    opacity: 0;
-  }
-}
-
-@keyframes dashFlow {
-  to {
-    stroke-dashoffset: -28;
-  }
-}
-
-@keyframes applePop {
+/* =========================================================
+   ColorOS-Style Fluid Elastic Spring Motion
+   (Silky damped stretch & glide | zero rotational shake)
+   ========================================================= */
+@keyframes fluidEnter {
   0% {
     opacity: 0;
-    transform: scale(0.97) translateY(8px);
+    transform: translate3d(0, 18px, 0) scale(0.975);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.006);
   }
   100% {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: translate3d(0, 0, 0) scale(1);
   }
+}
+
+@keyframes airDropRipple {
+  0% { transform: scale(0.88); opacity: 0.48; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+
+@keyframes scanSweep {
+  0% { transform: translateY(-100%); opacity: 0; }
+  20% { opacity: 0.42; }
+  80% { opacity: 0.42; }
+  100% { transform: translateY(420%); opacity: 0; }
+}
+
+@keyframes dashFlow {
+  to { stroke-dashoffset: -28; }
+}
+
+.jiggle-hover {
+  transition:
+    transform 360ms cubic-bezier(0.22, 1.4, 0.36, 1),
+    box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease;
+}
+
+.jiggle-hover:hover:not(:disabled) {
+  transform: translate3d(0, -1.5px, 0) scale(1.018);
+}
+
+.jiggle-soft-hover {
+  transition:
+    transform 420ms cubic-bezier(0.22, 1.28, 0.36, 1),
+    box-shadow 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.jiggle-soft-hover:hover {
+  transform: translate3d(0, -2px, 0) scale(1.008);
+}
+
+.jiggle-icon-hover .jiggle-target,
+.jiggle-icon-hover svg {
+  transition: transform 380ms cubic-bezier(0.22, 1.45, 0.36, 1);
+}
+
+.jiggle-icon-hover:hover .jiggle-target,
+.jiggle-icon-hover:hover svg {
+  transform: scale(1.06);
+}
+
+.jiggle-tap {
+  transition:
+    transform 300ms cubic-bezier(0.22, 1.38, 0.36, 1),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    opacity 180ms ease;
+}
+
+.jiggle-tap:active:not(:disabled) {
+  transform: scale(0.962);
+  transition-duration: 90ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.jiggle-float {
+  transition: transform 420ms cubic-bezier(0.22, 1.35, 0.36, 1);
 }
 
 .animate-airdrop-ripple {
@@ -206,20 +306,58 @@ a.liquid-glass-pill:hover {
 }
 
 .animate-pop-in {
-  animation: applePop 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: fluidEnter 460ms cubic-bezier(0.22, 1.24, 0.36, 1) both;
+}
+
+.ferry-progress-track {
+  background: linear-gradient(90deg, #36d7f4 0%, #3b6ef5 55%, #8b5cf6 100%);
+}
+
+/* =========================================================
+   CodeSlots Light & Graphite Dark Mode Fix (zero white boxes!)
+   ========================================================= */
+.ferry-code-slots.code-slots {
+  max-width: 100%;
+  --cs-slot: #ffffff !important;
+  --cs-digit: #111827 !important;
+  --cs-ink: #3b6ef5 !important;
+  --cs-accent: #10b981 !important;
+  --cs-danger: #ef4444 !important;
+  background: #f1f5ff;
+  box-shadow: inset 0 0 0 1px rgba(59, 110, 245, 0.14);
+}
+
+.dark .ferry-code-slots.code-slots {
+  --cs-slot: #232327 !important;
+  --cs-digit: #f4f4f5 !important;
+  --cs-ink: #6b95ff !important;
+  background: #101012;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.dark .ferry-code-slots .code-slots__slot {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .jiggle-hover:hover,
+  .jiggle-soft-hover:hover,
+  .jiggle-icon-hover:hover svg,
+  .jiggle-icon-hover:hover .jiggle-target,
+  .jiggle-tap:active,
+  .jiggle-float,
   .animate-airdrop-ripple,
   .animate-scan-sweep,
-  .animate-dash-flow {
-    animation: none;
+  .animate-dash-flow,
+  .animate-pop-in {
+    animation: none !important;
+    transition: none !important;
   }
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -227,15 +365,10 @@ a.liquid-glass-pill:hover {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(142, 142, 147, 0.32);
+  background: rgba(113, 113, 122, 0.35);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(142, 142, 147, 0.5);
+  background: rgba(113, 113, 122, 0.55);
 }
-
-/* Keep transfer controls visually calm in both themes. */
-.aurora-backdrop, .dark .aurora-backdrop { background: none; }
-.liquid-btn-primary { background: #0066cc; box-shadow: none; }
-.liquid-btn-primary:hover { background: #005bb5; box-shadow: none; }

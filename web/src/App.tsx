@@ -1,10 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
-import { Copyright, Download, Mail, Moon, Sun } from 'lucide-react';
+import { useGSAP } from '@gsap/react';
+import { Copyright, DownloadSimple, EnvelopeSimple, Moon, Sun } from '@phosphor-icons/react';
 import { FerryLogo } from './components/FerryLogo';
 import { SenderView } from './components/SenderView';
 import { RecipientView } from './components/RecipientView';
 import { LegalPage } from './components/LegalPages';
+
+gsap.registerPlugin(useGSAP);
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -24,7 +27,6 @@ function getInitialRoute(): ActiveRoute {
   if (path === '/share-target') {
     return { kind: 'sender' };
   }
-
   const params = new URLSearchParams(window.location.search);
   const s = params.get('s');
   if (s && s.trim().length > 0) {
@@ -43,9 +45,7 @@ const COPYRIGHT_START_YEAR = 2026;
 
 function getCopyrightYears(): string {
   const currentYear = Math.max(COPYRIGHT_START_YEAR, new Date().getFullYear());
-  if (currentYear === COPYRIGHT_START_YEAR) {
-    return `${COPYRIGHT_START_YEAR}`;
-  }
+  if (currentYear === COPYRIGHT_START_YEAR) return `${COPYRIGHT_START_YEAR}`;
   const endDisplay =
     Math.floor(COPYRIGHT_START_YEAR / 100) === Math.floor(currentYear / 100)
       ? String(currentYear).slice(-2)
@@ -56,16 +56,57 @@ function getCopyrightYears(): string {
 export const App: React.FC = () => {
   const [route, setRoute] = useState<ActiveRoute>(getInitialRoute);
   const [dark, setDark] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true;
-    return (
-      localStorage.getItem('ferry_theme') === 'dark' ||
-      (!localStorage.getItem('ferry_theme') &&
-        window.matchMedia('(prefers-color-scheme: dark)').matches)
-    );
+    if (typeof window === 'undefined') return false;
+    const saved = localStorage.getItem('ferry_theme');
+    if (saved) return saved === 'dark';
+    return false;
   });
 
   const navRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  // ColorOS-style silky scroll elasticity (damped vertical spring offset + subtle scaleY)
+  useEffect(() => {
+    const el = mainRef.current;
+    if (!el || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+    let lastY = window.scrollY;
+    let velocity = 0;
+    let currentY = 0;
+    let rafId = 0;
+
+    const tick = () => {
+      // Smooth spring settle back to rest
+      velocity *= 0.78;
+      currentY += (0 - currentY) * 0.22 + velocity * 0.14;
+      const clampedY = Math.max(-14, Math.min(14, currentY));
+      const stretch = 1 + Math.min(0.018, Math.abs(clampedY) * 0.0012);
+
+      if (Math.abs(clampedY) > 0.08 || Math.abs(velocity) > 0.15) {
+        el.style.transform = `translate3d(0, ${clampedY.toFixed(2)}px, 0) scaleY(${stretch.toFixed(4)})`;
+        rafId = window.requestAnimationFrame(tick);
+      } else {
+        el.style.transform = '';
+        rafId = 0;
+      }
+    };
+
+    const onScroll = () => {
+      const y = window.scrollY;
+      const dy = y - lastY;
+      lastY = y;
+      velocity = Math.max(-28, Math.min(28, velocity - dy * 0.28));
+      if (!rafId) rafId = window.requestAnimationFrame(tick);
+    };
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      el.style.transform = '';
+    };
+  }, []);
 
   useEffect(() => {
     const onBeforeInstall = (e: Event) => {
@@ -85,9 +126,7 @@ export const App: React.FC = () => {
     if (!installPrompt) return;
     await installPrompt.prompt();
     const { outcome } = await installPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setInstallPrompt(null);
-    }
+    if (outcome === 'accepted') setInstallPrompt(null);
   };
 
   useEffect(() => {
@@ -108,52 +147,25 @@ export const App: React.FC = () => {
         ? 'Privacy Policy - Ferry'
         : page === 'terms'
           ? 'Terms of Use - Ferry'
-          : 'Ferry - Big files. One scan. Zero storage.';
-    const description =
-      page === 'privacy'
-        ? 'Learn how Ferry handles your files, connection metadata, and temporary sessions.'
-        : page === 'terms'
-          ? 'Review the practical expectations, limitations, and responsibilities when using Ferry.'
-          : 'Send files between browsers over WebRTC, with Rust signalling, integrity checks and optional TURN relay support.';
-    const canonicalPath = page ? `/${page}` : '/';
-    const canonicalUrl = new URL(canonicalPath, window.location.origin).toString();
-
+          : 'Ferry | Send files. Directly.';
     document.title = title;
     document
       .querySelector<HTMLMetaElement>('meta[name="robots"]')
       ?.setAttribute('content', route.kind === 'recipient' ? 'noindex, nofollow' : 'index, follow');
-    const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-    canonical?.setAttribute('href', canonicalUrl);
-    document.querySelector<HTMLMetaElement>('meta[name="description"]')
-      ?.setAttribute('content', description);
-    document.querySelector<HTMLMetaElement>('meta[property="og:title"]')
-      ?.setAttribute('content', title);
-    document.querySelector<HTMLMetaElement>('meta[property="og:description"]')
-      ?.setAttribute('content', description);
-    document.querySelector<HTMLMetaElement>('meta[property="og:url"]')
-      ?.setAttribute('content', canonicalUrl);
-
-    if (page && window.location.pathname !== canonicalPath) {
-      const url = new URL(window.location.href);
-      url.pathname = canonicalPath;
-      url.searchParams.delete('p');
-      url.searchParams.delete('s');
-      window.history.replaceState({}, '', url.toString());
-    }
   }, [route]);
 
-  useEffect(() => {
-    const ctx = gsap.context(() => {
-      if (navRef.current) {
-        gsap.fromTo(
-          navRef.current,
-          { y: -12, opacity: 0 },
-          { y: 0, opacity: 1, duration: 0.6, ease: 'power3.out' }
-        );
-      }
-    });
-    return () => ctx.revert();
-  }, []);
+  useGSAP(
+    () => {
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduced || !navRef.current) return;
+      gsap.fromTo(
+        navRef.current,
+        { y: -14, opacity: 0, scale: 0.97 },
+        { y: 0, opacity: 1, scale: 1, duration: 0.56, ease: 'back.out(1.25)' }
+      );
+    },
+    { scope: navRef }
+  );
 
   const navigateHome = () => {
     const url = new URL(window.location.href);
@@ -164,6 +176,17 @@ export const App: React.FC = () => {
     url.pathname = '/';
     window.history.replaceState({}, '', url.toString());
     setRoute({ kind: 'sender' });
+  };
+
+  const navigateJoin = (sessionId: string, recipientToken: string) => {
+    const url = new URL(window.location.href);
+    url.pathname = '/';
+    url.searchParams.set('s', sessionId);
+    url.searchParams.delete('p');
+    url.hash = `t=${recipientToken}`;
+    window.history.replaceState({}, '', url.toString());
+    setRoute({ kind: 'recipient', sessionId, recipientToken });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const navigateLegal = (page: 'privacy' | 'terms') => {
@@ -179,15 +202,16 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="flex min-h-dvh flex-col overflow-x-hidden bg-[#f5f5f7] text-[#1d1d1f] transition-colors duration-300 dark:bg-[#050814] dark:text-[#ffffff]">
-      {/* GPU-light Radial Aurora Backdrop (no expensive offscreen blur passes) */}
-      <div className="aurora-backdrop pointer-events-none fixed inset-0" />
+    <div className="relative flex min-h-dvh flex-col overflow-x-hidden transition-colors duration-300">
+      {/* Vivid Grain-Textured Periwinkle / Cobalt Gradient Canvas */}
+      <div className="ferry-gradient-canvas pointer-events-none fixed inset-0 z-0" aria-hidden="true" />
+      <div className="ferry-grain-overlay pointer-events-none fixed inset-0 z-0" aria-hidden="true" />
 
-      {/* Minimal Floating Liquid Glass Navbar */}
-      <header className="sticky top-0 z-30 mx-auto w-full max-w-[980px] px-4 pt-[max(0.65rem,env(safe-area-inset-top))] sm:px-6 sm:pt-5">
+      {/* Clean Simplified Floating Pill Navbar */}
+      <header className="sticky top-0 z-30 flex justify-center px-4 pt-[max(0.9rem,env(safe-area-inset-top))] sm:pt-6">
         <div
           ref={navRef}
-          className="liquid-glass flex items-center justify-between rounded-full px-4 py-2.5 sm:px-5"
+          className="ferry-nav-pill inline-flex w-full max-w-[460px] items-center justify-between gap-4 rounded-full py-2 pl-4 pr-2 sm:w-auto sm:gap-7"
         >
           <a
             href="/"
@@ -200,50 +224,56 @@ export const App: React.FC = () => {
             <FerryLogo />
           </a>
 
-          <div className="flex items-center gap-5">
-            <nav className="apple-nav-link hidden items-center gap-5 font-normal text-[#333333] sm:flex dark:text-[#cccccc]">
+          <div className="flex items-center gap-4 sm:gap-5">
+            <nav className="hidden items-center gap-4 text-[14px] font-medium text-slate-600 sm:flex dark:text-slate-300">
               <button
                 type="button"
                 onClick={() => navigateLegal('privacy')}
-                className="cursor-pointer transition-colors hover:text-[#1d1d1f] dark:hover:text-white"
+                className="jiggle-tap cursor-pointer transition-colors hover:text-slate-900 dark:hover:text-white"
               >
                 Privacy
               </button>
               <button
                 type="button"
                 onClick={() => navigateLegal('terms')}
-                className="cursor-pointer transition-colors hover:text-[#1d1d1f] dark:hover:text-white"
+                className="jiggle-tap cursor-pointer transition-colors hover:text-slate-900 dark:hover:text-white"
               >
                 Terms
               </button>
             </nav>
 
-            {installPrompt && (
+            <div className="flex items-center gap-1.5">
+              {installPrompt && (
+                <button
+                  type="button"
+                  onClick={handleInstallApp}
+                  title="Install Ferry as an app"
+                  aria-label="Install Ferry"
+                  className="ferry-pill jiggle-hover jiggle-tap inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  <DownloadSimple size={14} weight="bold" className="text-[#3b6ef5] dark:text-[#6b95ff]" />
+                  <span>Install</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={handleInstallApp}
-                title="Install Ferry as an app"
-                className="liquid-glass-pill inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium text-[#1d1d1f] transition-transform active:scale-95 dark:text-white"
+                onClick={() => setDark((d) => !d)}
+                aria-label="Toggle appearance"
+                className="jiggle-hover jiggle-tap flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-slate-900/[0.06] text-slate-700 transition-colors hover:bg-slate-900/[0.12] dark:bg-white/[0.1] dark:text-slate-200 dark:hover:bg-white/[0.18]"
               >
-                <Download className="h-3.5 w-3.5 text-[#0066cc] dark:text-[#2997ff]" />
-                Install
+                {dark ? <Sun size={16} weight="regular" /> : <Moon size={16} weight="regular" />}
               </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setDark((d) => !d)}
-              aria-label="Toggle appearance"
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-black/[0.05] text-[#1d1d1f] transition-all hover:scale-105 hover:bg-black/[0.09] active:scale-95 dark:bg-white/[0.1] dark:text-white dark:hover:bg-white/[0.16]"
-            >
-              {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
+            </div>
           </div>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="relative z-10 mx-auto w-full max-w-[980px] flex-1 px-4 pb-6 pt-7 sm:px-6 sm:pb-16 sm:pt-12">
+      {/* Main Centered Canvas */}
+      <main
+        ref={mainRef}
+        className="relative z-10 mx-auto flex w-full max-w-[920px] flex-1 flex-col items-center justify-center px-4 py-7 will-change-transform sm:px-6 sm:py-10"
+      >
         {route.kind === 'recipient' ? (
           <RecipientView
             sessionId={route.sessionId}
@@ -257,82 +287,63 @@ export const App: React.FC = () => {
             onSwitch={(page) => navigateLegal(page)}
           />
         ) : (
-          <SenderView />
+          <SenderView onJoinSession={navigateJoin} />
         )}
       </main>
 
-      {/* Clean Apple-style Footer */}
-      <footer className="relative z-10 mx-auto flex w-full max-w-[980px] flex-col items-center justify-between gap-2.5 border-t border-black/[0.06] px-4 py-3.5 pb-[max(0.85rem,env(safe-area-inset-bottom))] text-[12px] text-[#7a7a7a] sm:flex-row sm:gap-3 sm:px-6 sm:py-6 dark:border-white/[0.08] dark:text-[#cccccc]/70">
-        <div className="flex flex-wrap items-center justify-center gap-1.5 text-center sm:justify-start sm:text-left">
-          <span className="inline-flex items-center gap-1">
-            <Copyright className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{getCopyrightYears()}</span>
-          </span>
+      {/* Minimal High-Contrast Footer */}
+      <footer className="relative z-10 mx-auto flex w-full max-w-[460px] flex-wrap items-center justify-center gap-x-3.5 gap-y-1.5 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 text-[12px] font-medium text-slate-900/80 dark:text-white/80">
+        <span className="inline-flex items-center gap-1">
+          <Copyright size={12} aria-hidden="true" />
+          <span>{getCopyrightYears()}</span>
           <a
             href="https://kuberbassi.com"
             target="_blank"
             rel="noopener noreferrer"
-            className="font-medium transition-colors hover:text-[#1d1d1f] dark:hover:text-white"
+            className="font-semibold hover:text-slate-950 hover:underline dark:hover:text-white"
           >
             Kuber Bassi
           </a>
-        </div>
-
-        <div className="flex items-center justify-center gap-3.5 sm:justify-end sm:gap-5">
-          <button
-            type="button"
-            onClick={() => navigateLegal('privacy')}
-            className="cursor-pointer transition-colors hover:text-[#1d1d1f] dark:hover:text-white"
+        </span>
+        <span aria-hidden="true" className="opacity-50">·</span>
+        <button type="button" onClick={() => navigateLegal('privacy')} className="cursor-pointer hover:text-slate-950 hover:underline dark:hover:text-white">
+          Privacy
+        </button>
+        <button type="button" onClick={() => navigateLegal('terms')} className="cursor-pointer hover:text-slate-950 hover:underline dark:hover:text-white">
+          Terms
+        </button>
+        <span aria-hidden="true" className="opacity-50">·</span>
+        <div className="inline-flex items-center gap-2.5">
+          <a
+            href="https://github.com/kuberbassi/ferry"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Ferry on GitHub"
+            title="GitHub"
+            className="jiggle-tap inline-flex items-center justify-center transition-colors hover:text-slate-950 dark:hover:text-white"
           >
-            Privacy
-          </button>
-          <button
-            type="button"
-            onClick={() => navigateLegal('terms')}
-            className="cursor-pointer transition-colors hover:text-[#1d1d1f] dark:hover:text-white"
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="h-[15px] w-[15px]"
+              aria-hidden="true"
+            >
+              <path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4" />
+              <path d="M9 18c-4.51 2-5-2-7-2" />
+            </svg>
+          </a>
+          <a
+            href="mailto:me@kuberbassi.com"
+            aria-label="Email me@kuberbassi.com"
+            title="me@kuberbassi.com"
+            className="jiggle-tap inline-flex items-center justify-center transition-colors hover:text-slate-950 dark:hover:text-white"
           >
-            Terms
-          </button>
-
-          <span
-            aria-hidden="true"
-            className="h-3 w-px bg-black/[0.1] dark:bg-white/[0.15]"
-          />
-
-          <div className="flex items-center gap-2 sm:gap-4">
-            <a
-              href="https://github.com/kuberbassi/ferry"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Ferry on GitHub"
-              title="GitHub"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.04] transition-colors hover:bg-black/[0.08] hover:text-[#1d1d1f] sm:h-auto sm:w-auto sm:gap-1.5 sm:bg-transparent sm:px-1.5 sm:py-0.5 sm:hover:bg-transparent dark:bg-white/[0.07] dark:hover:bg-white/[0.14] dark:hover:text-white sm:dark:bg-transparent sm:dark:hover:bg-transparent"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="currentColor"
-                className="h-3.5 w-3.5 shrink-0"
-                aria-hidden="true"
-              >
-                <path
-                  fillRule="evenodd"
-                  clipRule="evenodd"
-                  d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"
-                />
-              </svg>
-              <span className="hidden sm:inline">GitHub</span>
-            </a>
-
-            <a
-              href="mailto:me@kuberbassi.com"
-              aria-label="Email me@kuberbassi.com"
-              title="me@kuberbassi.com"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.04] transition-colors hover:bg-black/[0.08] hover:text-[#1d1d1f] sm:h-auto sm:w-auto sm:gap-1.5 sm:bg-transparent sm:px-1.5 sm:py-0.5 sm:hover:bg-transparent dark:bg-white/[0.07] dark:hover:bg-white/[0.14] dark:hover:text-white sm:dark:bg-transparent sm:dark:hover:bg-transparent"
-            >
-              <Mail className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">me@kuberbassi.com</span>
-            </a>
-          </div>
+            <EnvelopeSimple size={16} weight="regular" aria-hidden="true" />
+          </a>
         </div>
       </footer>
     </div>

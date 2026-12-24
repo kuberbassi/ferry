@@ -1,18 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import gsap from 'gsap';
+import { useGSAP } from '@gsap/react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
-  ArrowUpCircle,
-  FolderUp,
-  FilePlus2,
+  ArrowCircleUp,
+  FolderPlus,
+  FilePlus,
   Copy,
   Check,
-  Share2,
+  ShareNetwork,
   Power,
-  AlertCircle,
-  Loader2,
-  CheckCircle2,
-} from 'lucide-react';
+  WarningCircle,
+  CircleNotch,
+  CheckCircle,
+  LinkSimple,
+  CloudSlash,
+  CaretDown,
+  CaretUp,
+  SlidersHorizontal,
+  ArrowRight,
+  PaperPlaneTilt,
+  DownloadSimple,
+} from '@phosphor-icons/react';
 import {
   collectFromDataTransfer,
   collectFromFileList,
@@ -21,10 +30,11 @@ import {
 } from '../lib/fileCollector';
 import { consumePendingSharedPayload } from '../lib/shareTarget';
 import { ExpiryPolicy, formatBytes } from '../lib/protocol';
+import { resolvePairingCode } from '../lib/signalling';
 import { useSenderSession } from '../hooks/useSenderSession';
 import { FileRow } from './FileRow';
-import { PeerLinkVisualizer } from './FerryLogo';
 import { SpeedSparkline } from './SpeedSparkline';
+import CodeSlots from './CodeSlots';
 import {
   acquireWakeLock,
   clearTransferNotification,
@@ -33,6 +43,8 @@ import {
   updateTransferNotification,
 } from '../lib/transferNotifier';
 
+gsap.registerPlugin(useGSAP);
+
 const EXPIRY_OPTIONS: { policy: ExpiryPolicy; ttl: number; label: string; hint: string }[] = [
   { policy: 'duration', ttl: 900, label: '15 min', hint: 'Expires in 15 min' },
   { policy: 'duration', ttl: 3600, label: '1 hour', hint: 'Expires in 1 hour' },
@@ -40,40 +52,36 @@ const EXPIRY_OPTIONS: { policy: ExpiryPolicy; ttl: number; label: string; hint: 
   { policy: 'manual', ttl: 86400, label: 'Manual', hint: 'Active until closed' },
 ];
 
-export const SenderView: React.FC = () => {
+type HomeMode = 'send' | 'receive';
+
+interface SenderViewProps {
+  onJoinSession?: (sessionId: string, recipientToken: string) => void;
+}
+
+export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
+  const [homeMode, setHomeMode] = useState<HomeMode>('send');
   const [items, setItems] = useState<LocalTransferItem[]>([]);
   const [label, setLabel] = useState('');
   const [selectedExpiryIdx, setSelectedExpiryIdx] = useState(1);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showFilesDrawer, setShowFilesDrawer] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [addedToast, setAddedToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const showAddedToast = (collected: LocalTransferItem[]) => {
-    if (collected.length === 0) return;
-    const addedBytes = collected.reduce((sum, item) => sum + item.meta.size, 0);
-    const message =
-      collected.length === 1
-        ? `Added ${collected[0].meta.name} (${formatBytes(addedBytes)})`
-        : `Added ${collected.length} files (${formatBytes(addedBytes)})`;
-    setAddedToast(message);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setAddedToast(null);
-      toastTimerRef.current = null;
-    }, 2800);
-  };
+  // 6-digit code join state (react-bits CodeSlots)
+  const [joinCode, setJoinCode] = useState('');
+  const [joinStatus, setJoinStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  const [joinLoading, setJoinLoading] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
 
+  const containerRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
-  const heroRef = useRef<HTMLDivElement>(null);
-  const dropzoneRef = useRef<HTMLDivElement>(null);
-  const sheenRef = useRef<HTMLDivElement>(null);
-  const rafSpotRef = useRef<number | null>(null);
   const coreIconRef = useRef<HTMLDivElement>(null);
-  const activeGridRef = useRef<HTMLDivElement>(null);
 
   const activeExpiry = EXPIRY_OPTIONS[selectedExpiryIdx];
   const { state, startSession, endSession } = useSenderSession(
@@ -83,23 +91,34 @@ export const SenderView: React.FC = () => {
     activeExpiry.ttl
   );
 
-  // Pull in files or links shared into the installed Ferry PWA via the OS share sheet
+  const showAddedToast = (collected: LocalTransferItem[]) => {
+    if (collected.length === 0) return;
+    const addedBytes = collected.reduce((sum, item) => sum + item.meta.size, 0);
+    const message =
+      collected.length === 1
+        ? `Added ${collected[0].meta.name} (${formatBytes(addedBytes)})`
+        : `Added ${collected.length} files (${formatBytes(addedBytes)})`;
+    setAddedToast(message);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setAddedToast(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  };
+
+  // PWA share target support
   useEffect(() => {
     let active = true;
-
     const loadShared = async () => {
       const payload = await consumePendingSharedPayload();
       if (!active || !payload) return;
-
       const collected = collectFromFileList(payload.files);
       if (collected.length > 0) {
         setItems((prev) => mergeLocalItems(prev, collected));
+        setHomeMode('send');
         showAddedToast(collected);
       }
-      if (payload.label) {
-        setLabel((prev) => prev || payload.label || '');
-      }
-
+      if (payload.label) setLabel((prev) => prev || payload.label || '');
       const url = new URL(window.location.href);
       if (url.searchParams.has('shared') || url.pathname === '/share-target') {
         url.searchParams.delete('shared');
@@ -107,24 +126,17 @@ export const SenderView: React.FC = () => {
         window.history.replaceState({}, '', url.toString());
       }
     };
-
     loadShared();
 
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
       channel = new BroadcastChannel('ferry-share-target');
       channel.onmessage = (event) => {
-        if (event.data?.type === 'shared') {
-          loadShared();
-        }
+        if (event.data?.type === 'shared') loadShared();
       };
     }
-
-    const onFocus = () => {
-      loadShared();
-    };
+    const onFocus = () => loadShared();
     window.addEventListener('focus', onFocus);
-
     return () => {
       active = false;
       channel?.close();
@@ -138,8 +150,7 @@ export const SenderView: React.FC = () => {
   );
 
   const transferredBytes = useMemo(
-    () =>
-      Object.values(state.fileProgress).reduce((sum, p) => sum + p.bytesTransferred, 0),
+    () => Object.values(state.fileProgress).reduce((sum, p) => sum + p.bytesTransferred, 0),
     [state.fileProgress]
   );
 
@@ -149,7 +160,20 @@ export const SenderView: React.FC = () => {
     return tracked.reduce((sum, p) => sum + p.totalBytes, 0);
   }, [state.fileProgress, totalSize]);
 
-  // Background tab notification, tab title progress, wake lock & accidental-close guard
+  const activeFileInfo = useMemo(() => {
+    const entries = Object.values(state.fileProgress);
+    const activeIdx = entries.findIndex(
+      (p) => p.status === 'transferring' || p.status === 'verifying'
+    );
+    if (activeIdx === -1) return null;
+    const item = items.find((i) => i.meta.id === entries[activeIdx].fileId);
+    return {
+      name: item?.meta.name,
+      index: activeIdx + 1,
+      count: entries.length,
+    };
+  }, [items, state.fileProgress]);
+
   useEffect(() => {
     if (state.lifecycle === 'transferring') {
       acquireWakeLock();
@@ -182,9 +206,7 @@ export const SenderView: React.FC = () => {
       }
     };
     const onVisibility = () => {
-      if (!document.hidden && state.lifecycle === 'completed') {
-        clearTransferNotification();
-      }
+      if (!document.hidden && state.lifecycle === 'completed') clearTransferNotification();
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     document.addEventListener('visibilitychange', onVisibility);
@@ -200,49 +222,29 @@ export const SenderView: React.FC = () => {
     state.lifecycle === 'transferring' ||
     state.lifecycle === 'completed';
 
-  // GSAP Hero & Dropzone staggered entrance
-  useEffect(() => {
-    if (isSessionActive) return;
-    const ctx = gsap.context(() => {
-      if (heroRef.current) {
-        gsap.fromTo(
-          heroRef.current.children,
-          { y: 20, opacity: 0 },
-          { y: 0, opacity: 1, duration: 0.75, stagger: 0.1, ease: 'power3.out' }
-        );
-      }
-      if (dropzoneRef.current) {
-        gsap.fromTo(
-          dropzoneRef.current,
-          { y: 24, opacity: 0, scale: 0.985 },
-          { y: 0, opacity: 1, scale: 1, duration: 0.85, delay: 0.15, ease: 'power3.out' }
-        );
-      }
-    });
-    return () => ctx.revert();
-  }, [isSessionActive]);
-
-  // GSAP Active Session Dashboard entrance
-  useEffect(() => {
-    if (!isSessionActive || !activeGridRef.current) return;
-    const ctx = gsap.context(() => {
+  // GSAP elastic card entrance on state or mode switch
+  useGSAP(
+    () => {
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduced || !cardRef.current) return;
       gsap.fromTo(
-        activeGridRef.current!.children,
-        { y: 18, opacity: 0, scale: 0.97 },
-        { y: 0, opacity: 1, scale: 1, duration: 0.65, stagger: 0.1, ease: 'back.out(1.2)' }
+        cardRef.current,
+        { y: 18, opacity: 0, scale: 0.975 },
+        { y: 0, opacity: 1, scale: 1, duration: 0.52, ease: 'back.out(1.18)' }
       );
-    });
-    return () => ctx.revert();
-  }, [isSessionActive]);
+    },
+    { scope: containerRef, dependencies: [isSessionActive, homeMode, state.lifecycle === 'transferring'] }
+  );
 
-  // GSAP Drag-over magnetic bounce on center icon
+  // Drag-over elastic bounce
   useEffect(() => {
     if (!coreIconRef.current) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     gsap.to(coreIconRef.current, {
-      scale: isDragging ? 1.14 : 1,
+      scale: isDragging ? 1.12 : 1,
       y: isDragging ? -4 : 0,
-      duration: 0.35,
-      ease: 'back.out(1.8)',
+      duration: 0.36,
+      ease: 'back.out(1.4)',
     });
   }, [isDragging]);
 
@@ -252,6 +254,7 @@ export const SenderView: React.FC = () => {
     const collected = await collectFromDataTransfer(e.dataTransfer);
     if (collected.length > 0) {
       setItems((prev) => mergeLocalItems(prev, collected));
+      setHomeMode('send');
       showAddedToast(collected);
     }
   };
@@ -265,11 +268,18 @@ export const SenderView: React.FC = () => {
     }
   };
 
-  const handleCopy = async () => {
+  const handleCopyLink = async () => {
     if (!state.shareUrl) return;
     await navigator.clipboard.writeText(state.shareUrl);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
+    setCopiedLink(true);
+    window.setTimeout(() => setCopiedLink(false), 1800);
+  };
+
+  const handleCopyCode = async () => {
+    if (!state.pairingCode) return;
+    await navigator.clipboard.writeText(state.pairingCode);
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 1800);
   };
 
   const handleNativeShare = async () => {
@@ -277,378 +287,394 @@ export const SenderView: React.FC = () => {
     await navigator
       .share({
         title: label ? `Ferry: ${label}` : 'Ferry Transfer',
-        text: `Download ${items.length} file(s) (${formatBytes(totalSize)})`,
+        text: `Download ${items.length} file(s) (${formatBytes(totalSize)})${state.pairingCode ? ` | Code: ${state.pairingCode}` : ''}`,
         url: state.shareUrl,
       })
       .catch(() => {});
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    const el = dropzoneRef.current;
-    const sheen = sheenRef.current;
-    if (!el || !sheen) return;
-    const clientX = e.clientX;
-    const clientY = e.clientY;
-    if (rafSpotRef.current !== null) return;
-    rafSpotRef.current = window.requestAnimationFrame(() => {
-      rafSpotRef.current = null;
-      const rect = el.getBoundingClientRect();
-      const x = ((clientX - rect.left) / rect.width) * 100;
-      const y = ((clientY - rect.top) / rect.height) * 100;
-      sheen.style.setProperty('--spot-x', `${x.toFixed(1)}%`);
-      sheen.style.setProperty('--spot-y', `${y.toFixed(1)}%`);
-      sheen.style.opacity = '1';
-    });
-  };
-
-  const handleMouseLeave = () => {
-    if (sheenRef.current && !isDragging) {
-      sheenRef.current.style.opacity = '0';
+  const handleJoinByCode = async (codeToTry: string) => {
+    const clean = codeToTry.replace(/\D/g, '').slice(0, 6);
+    if (clean.length !== 6 || joinLoading) return;
+    setJoinLoading(true);
+    setJoinError(null);
+    try {
+      const resolved = await resolvePairingCode(clean);
+      setJoinStatus('success');
+      window.setTimeout(() => {
+        if (onJoinSession) {
+          onJoinSession(resolved.session_id, resolved.recipient_token);
+        } else {
+          window.location.href = `/?s=${encodeURIComponent(resolved.session_id)}#t=${encodeURIComponent(resolved.recipient_token)}`;
+        }
+      }, 420);
+    } catch (err) {
+      setJoinStatus('error');
+      setJoinError(err instanceof Error ? err.message : 'Invalid or expired pairing code.');
+      window.setTimeout(() => setJoinStatus('idle'), 900);
+    } finally {
+      setJoinLoading(false);
     }
   };
 
+  const displayShortUrl = state.shareUrl
+    ? state.shareUrl.replace(/^https?:\/\//, '')
+    : '';
+
+  const formattedCode = state.pairingCode
+    ? `${state.pairingCode.slice(0, 3)} ${state.pairingCode.slice(3, 6)}`
+    : '--- ---';
+
   return (
-    <div className="space-y-5 sm:space-y-10">
+    <div ref={containerRef} className="flex w-full flex-col items-center">
       {addedToast && (
         <div
           role="status"
           aria-live="polite"
-          className="liquid-glass-pill animate-pop-in pointer-events-none fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-1/2 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2 text-[13px] font-medium text-[#1d1d1f] shadow-lg dark:text-white"
+          className="ferry-pill animate-pop-in pointer-events-none fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-1/2 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2 text-[13px] font-medium text-slate-900 shadow-lg dark:text-white"
         >
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-[#34C759] dark:text-[#30D158]" />
+          <CheckCircle size={18} weight="fill" className="shrink-0 text-emerald-500" />
           <span className="truncate">{addedToast}</span>
         </div>
       )}
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={handleFilePick}
-      />
+
+      <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFilePick} />
       <input
         ref={folderInputRef}
         type="file"
         multiple
-        // @ts-expect-error webkitdirectory is a non-standard but widely supported attribute
+        // @ts-expect-error webkitdirectory is widely supported
         webkitdirectory=""
         className="hidden"
         onChange={handleFilePick}
       />
 
       {!isSessionActive ? (
-        <>
-          {/* Clean Editorial Hero (Apple DESIGN.md scale) */}
-          <div ref={heroRef} className="mx-auto max-w-2xl pt-0 text-center sm:pt-6">
-            <h1 className="apple-hero-title text-[30px] font-semibold text-[#1d1d1f] sm:text-[56px] dark:text-white">
-              Big files. One scan.
-              <br />
-              <span className="text-[#0066cc] dark:text-[#64b5ff]">
-                Zero storage.
-              </span>
-            </h1>
-            <p className="apple-body mx-auto mt-2 max-w-md text-[14px] font-normal text-[#7a7a7a] sm:mt-4 sm:text-[17px] dark:text-[#cccccc]/80">
-              Send files or folders between browsers. A relay may be used when a direct connection is unavailable.
-            </p>
-          </div>
-
-          {/* Focused Liquid Glass Dropzone with GSAP + Specular Aurora Sheen */}
-          <div
-            ref={dropzoneRef}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setIsDragging(true);
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={handleDrop}
-            onMouseMove={handleMouseMove}
-            onMouseLeave={handleMouseLeave}
-            className={`liquid-glass group relative overflow-hidden rounded-[26px] px-5 py-7 text-center transition-shadow duration-300 sm:rounded-[32px] sm:px-12 sm:py-20 ${
-              isDragging ? 'ring-2 ring-[#2997ff]/75' : ''
-            }`}
-          >
-            {/* Zero-rerender Pointer-Tracking Aurora Sheen */}
-            <div
-              ref={sheenRef}
-              className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300"
-              style={{
-                opacity: isDragging ? 1 : undefined,
-                background:
-                  'radial-gradient(600px circle at var(--spot-x, 50%) var(--spot-y, 50%), rgba(41, 151, 255, 0.16), rgba(129, 140, 248, 0.05) 40%, transparent 65%)',
-              }}
-            />
-
-            <div className="relative z-10 mx-auto flex max-w-md flex-col items-center">
-              <div className="relative mb-4 flex h-16 w-16 items-center justify-center sm:mb-6 sm:h-20 sm:w-20">
-                <span className="animate-airdrop-ripple absolute inset-0 rounded-full border border-[#0071e3]/35 dark:border-[#2997ff]/40" />
-                <div
-                  ref={coreIconRef}
-                  className="relative flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-b from-[#38BDF8]/25 to-[#0071e3]/20 text-[#0066cc] shadow-[inset_0_1px_1px_rgba(255,255,255,0.55)] backdrop-blur-xl sm:h-20 sm:w-20 dark:text-[#2997ff]"
-                >
-                  <ArrowUpCircle className="h-8 w-8 stroke-[1.65] sm:h-9 sm:w-9" />
-                </div>
-              </div>
-
-              <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-[#1d1d1f] sm:text-[22px] dark:text-white">
-                {isDragging ? 'Drop to add' : 'Drop files or folders'}
-              </h2>
-
-              <div className="mt-5 flex w-full flex-col items-center justify-center gap-2.5 sm:mt-7 sm:w-auto sm:flex-row sm:gap-3">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="liquid-btn-primary inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[14px] font-medium text-white sm:w-auto"
-                >
-                  <FilePlus2 className="h-4 w-4" />
-                  Choose Files
-                </button>
-                <button
-                  type="button"
-                  onClick={() => folderInputRef.current?.click()}
-                  className="liquid-glass-pill inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[14px] font-medium text-[#1d1d1f] transition-transform hover:scale-[1.03] active:scale-[0.97] sm:w-auto dark:text-white"
-                >
-                  <FolderUp className="h-4 w-4 text-[#0066cc] dark:text-[#2997ff]" />
-                  Choose Folder
-                </button>
-              </div>
+        /* =========================================================
+           HOME: Single Clean Centered Card (Send | Receive)
+           ========================================================= */
+        <div
+          ref={cardRef}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
+          className={`ferry-card w-full max-w-[460px] overflow-hidden rounded-[28px] transition-shadow ${
+            isDragging ? 'ring-4 ring-white/70' : ''
+          }`}
+        >
+          {/* Mode Switcher */}
+          <div className="px-6 pt-6 sm:px-7">
+            <div className="grid grid-cols-2 gap-1 rounded-full bg-slate-100 p-1 dark:bg-[#101012]">
+              <button
+                type="button"
+                onClick={() => setHomeMode('send')}
+                className={`jiggle-tap inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full py-2 text-[13px] font-semibold transition-all ${
+                  homeMode === 'send'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-[#27272a] dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                }`}
+              >
+                <PaperPlaneTilt size={15} weight={homeMode === 'send' ? 'fill' : 'regular'} />
+                Send files
+              </button>
+              <button
+                type="button"
+                onClick={() => setHomeMode('receive')}
+                className={`jiggle-tap inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full py-2 text-[13px] font-semibold transition-all ${
+                  homeMode === 'receive'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-[#27272a] dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                }`}
+              >
+                <DownloadSimple size={15} weight={homeMode === 'receive' ? 'bold' : 'regular'} />
+                Enter code
+              </button>
             </div>
           </div>
 
-          {/* Selected Files Sheet */}
-          {items.length > 0 && (
-            <div className="liquid-glass animate-pop-in w-full min-w-0 overflow-hidden rounded-[26px] p-5 sm:rounded-[30px] sm:p-7">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.06] pb-4 dark:border-white/[0.1]">
-                <div>
-                  <h3 className="text-[17px] font-semibold tracking-[-0.015em] text-[#1d1d1f] dark:text-white">
-                    {items.length} {items.length === 1 ? 'Item' : 'Items'}
-                  </h3>
-                  <p className="tabular-nums text-[13px] text-[#7a7a7a] dark:text-[#cccccc]/70">
-                    {formatBytes(totalSize)}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="liquid-glass-pill inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-medium text-[#1d1d1f] transition-transform active:scale-[0.96] dark:text-white"
+          {homeMode === 'send' ? (
+            <>
+              <div className="px-6 pb-6 pt-6 text-center sm:px-7">
+                <h1 className="font-display text-[32px] font-bold leading-[1.08] tracking-[-0.03em] text-slate-900 sm:text-[36px] dark:text-white">
+                  {isDragging ? 'Drop it here' : 'Send files directly'}
+                </h1>
+                <p className="mt-1.5 text-[14px] text-slate-500 dark:text-slate-400">
+                  Peer-to-peer between browsers. Zero storage.
+                </p>
+
+                {/* Dynamic Drop Area: spacious initially, compact bar once files are queued */}
+                {items.length === 0 ? (
+                  <div
+                    className={`mt-5 flex flex-col items-center rounded-[22px] border border-dashed px-4 py-7 transition-all duration-300 ${
+                      isDragging
+                        ? 'border-[#3b6ef5] bg-[#f0f4ff] dark:border-[#628ff8] dark:bg-[#222226]'
+                        : 'border-slate-300/90 bg-slate-50/70 dark:border-white/[0.14] dark:bg-[#121215]'
+                    }`}
                   >
-                    <FilePlus2 className="h-3.5 w-3.5" />
-                    Add
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setItems([])}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-medium text-[#FF3B30] transition-colors hover:bg-[#FF3B30]/12 dark:text-[#FF453A]"
-                  >
-                    Clear
-                  </button>
-                </div>
-              </div>
+                    <div
+                      ref={coreIconRef}
+                      className="jiggle-float mb-3.5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#eef2ff] text-[#3b6ef5] dark:bg-[#232327] dark:text-[#6b95ff]"
+                    >
+                      <ArrowCircleUp size={32} weight="duotone" />
+                    </div>
 
-              <div className="mt-3 max-h-72 divide-y divide-black/[0.05] overflow-y-auto pr-1 dark:divide-white/[0.07]">
-                {items.map((item) => (
-                  <FileRow
-                    key={item.meta.id}
-                    file={item.meta}
-                    onRemove={() =>
-                      setItems((prev) => prev.filter((i) => i.meta.id !== item.meta.id))
-                    }
-                  />
-                ))}
-              </div>
-
-              <div className="mt-5 grid gap-5 border-t border-black/[0.06] pt-5 sm:grid-cols-2 dark:border-white/[0.1]">
-                <div>
-                  <label className="mb-1.5 block text-[12px] font-medium text-[#7a7a7a] dark:text-[#cccccc]/75">
-                    Label (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={label}
-                    onChange={(e) => setLabel(e.target.value)}
-                    placeholder="e.g. Studio Export"
-                    maxLength={80}
-                    className="w-full rounded-[14px] border border-black/[0.08] bg-white/60 px-3.5 py-2 text-[14px] text-[#1d1d1f] placeholder:text-[#8E8E93] focus:border-[#0071e3] focus:bg-white focus:outline-none dark:border-white/[0.12] dark:bg-white/[0.07] dark:text-white dark:focus:border-[#2997ff] dark:focus:bg-white/[0.1]"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-[12px] font-medium text-[#7a7a7a] dark:text-[#cccccc]/75">
-                    Expires
-                  </label>
-                  <div className="grid grid-cols-2 gap-1 rounded-[14px] bg-black/[0.06] p-1 sm:grid-cols-4 dark:bg-white/[0.08]">
-                    {EXPIRY_OPTIONS.map((opt, idx) => (
+                    <div className="flex w-full flex-col justify-center gap-2 sm:flex-row">
                       <button
-                        key={opt.label}
                         type="button"
-                        onClick={() => setSelectedExpiryIdx(idx)}
-                        title={opt.hint}
-                        className={`cursor-pointer rounded-[10px] px-2 py-1.5 text-[12px] font-medium transition-all ${
-                          selectedExpiryIdx === idx
-                            ? 'bg-white text-[#1d1d1f] shadow-sm dark:bg-white/20 dark:text-white'
-                            : 'text-[#7a7a7a] hover:text-[#1d1d1f] dark:text-[#cccccc]/70 dark:hover:text-white'
-                        }`}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="btn-primary jiggle-hover jiggle-tap inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full px-5 py-2.5 text-[14px] font-semibold"
                       >
-                        {opt.label}
+                        <FilePlus size={17} weight="bold" />
+                        Choose files
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        onClick={() => folderInputRef.current?.click()}
+                        className="ferry-pill jiggle-hover jiggle-tap inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-[14px] font-semibold text-slate-700 dark:text-zinc-100"
+                      >
+                        <FolderPlus size={17} weight="duotone" className="text-[#3b6ef5] dark:text-[#6b95ff]" />
+                        Folder
+                      </button>
+                    </div>
+
+                    <p className="mt-3 text-[12px] text-slate-500 dark:text-zinc-400">
+                      or drag and drop anywhere on this card
+                    </p>
                   </div>
-                </div>
+                ) : (
+                  <div
+                    className={`mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-dashed px-3.5 py-2.5 transition-all duration-300 ${
+                      isDragging
+                        ? 'border-[#3b6ef5] bg-[#f0f4ff] dark:border-[#628ff8] dark:bg-[#222226]'
+                        : 'border-slate-300/90 bg-slate-50/70 dark:border-white/[0.14] dark:bg-[#121215]'
+                    }`}
+                  >
+                    <span className="text-[12px] font-medium text-slate-500 dark:text-zinc-400">
+                      {isDragging ? 'Drop to add more' : 'Drop more files'}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="ferry-pill jiggle-tap inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-semibold text-slate-800 dark:text-zinc-100"
+                      >
+                        <FilePlus size={14} weight="bold" className="text-[#3b6ef5] dark:text-[#6b95ff]" />
+                        Add files
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => folderInputRef.current?.click()}
+                        className="ferry-pill jiggle-tap inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-semibold text-slate-800 dark:text-zinc-100"
+                      >
+                        <FolderPlus size={14} weight="duotone" className="text-[#3b6ef5] dark:text-[#6b95ff]" />
+                        Folder
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Selected Files List */}
+                {items.length > 0 && (
+                  <div className="animate-pop-in mt-5 text-left">
+                    <div className="flex items-center justify-between px-1 pb-2">
+                      <span className="text-[13px] font-semibold text-slate-800 dark:text-slate-200">
+                        {items.length} {items.length === 1 ? 'file' : 'files'} ·{' '}
+                        <span className="tabular-nums font-normal text-slate-500 dark:text-slate-400">
+                          {formatBytes(totalSize)}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setItems([])}
+                        className="jiggle-tap cursor-pointer text-[12px] font-medium text-rose-500 hover:underline"
+                      >
+                        Clear
+                      </button>
+                    </div>
+
+                    <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto rounded-2xl border border-slate-100 bg-white p-1 dark:divide-white/[0.06] dark:border-white/[0.08] dark:bg-[#121215]">
+                      {items.map((item) => (
+                        <FileRow
+                          key={item.meta.id}
+                          file={item.meta}
+                          onRemove={() =>
+                            setItems((prev) => prev.filter((i) => i.meta.id !== item.meta.id))
+                          }
+                        />
+                      ))}
+                    </div>
+
+                    {/* Optional Settings Disclosure */}
+                    <div className="mt-3 px-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowAdvanced((v) => !v)}
+                        className="jiggle-tap inline-flex cursor-pointer items-center gap-1.5 text-[12px] font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
+                      >
+                        <SlidersHorizontal size={13} />
+                        Options
+                        {showAdvanced ? <CaretUp size={12} /> : <CaretDown size={12} />}
+                      </button>
+
+                      {showAdvanced && (
+                        <div className="animate-pop-in mt-2.5 space-y-3 rounded-2xl bg-slate-50 p-3 dark:bg-[#121215]">
+                          <input
+                            type="text"
+                            value={label}
+                            onChange={(e) => setLabel(e.target.value)}
+                            placeholder="Label (optional, e.g. Project zip)"
+                            maxLength={80}
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13px] text-slate-900 placeholder:text-slate-400 focus:border-[#3b6ef5] focus:outline-none dark:border-white/10 dark:bg-[#1e1e22] dark:text-white dark:placeholder:text-zinc-500"
+                          />
+                          <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-200/70 p-0.5 dark:bg-[#0c0c0e]">
+                            {EXPIRY_OPTIONS.map((opt, idx) => (
+                              <button
+                                key={opt.label}
+                                type="button"
+                                onClick={() => setSelectedExpiryIdx(idx)}
+                                className={`jiggle-tap cursor-pointer rounded-lg py-1.5 text-[11px] font-semibold transition-all ${
+                                  selectedExpiryIdx === idx
+                                    ? 'bg-white text-slate-900 shadow-xs dark:bg-[#27272a] dark:text-white'
+                                    : 'text-slate-500 dark:text-zinc-400'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {state.lifecycle === 'failed' && state.errorMessage && (
+                      <div className="mt-3 flex items-center gap-2 rounded-xl bg-rose-50 px-3 py-2.5 text-[12px] font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                        <WarningCircle size={16} weight="fill" className="shrink-0" />
+                        {state.errorMessage}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={state.lifecycle === 'creating'}
+                      onClick={() => {
+                        requestNotificationPermission();
+                        startSession();
+                      }}
+                      className="btn-primary jiggle-hover jiggle-tap mt-4 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full py-3 text-[15px] font-semibold disabled:opacity-60"
+                    >
+                      {state.lifecycle === 'creating' ? (
+                        <>
+                          <CircleNotch size={18} className="animate-spin" />
+                          Creating link…
+                        </>
+                      ) : (
+                        <>
+                          Create transfer link
+                          <ArrowRight size={17} weight="bold" />
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {state.lifecycle === 'failed' && state.errorMessage && (
-                <div className="mt-4 flex items-center gap-2 rounded-[14px] bg-[#FF3B30]/12 px-4 py-3 text-[13px] font-medium text-[#FF3B30] dark:text-[#FF453A]">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  {state.errorMessage}
-                </div>
+              {/* Subtle Bottom Well */}
+              <div className="ferry-card-well flex items-center justify-center gap-2 border-t border-slate-200/70 px-6 py-3.5 text-[12px] font-medium text-slate-600 dark:border-white/[0.06] dark:text-slate-300">
+                <CloudSlash size={15} weight="duotone" className="shrink-0 text-[#3b6ef5] dark:text-[#7da3ff]" />
+                <span>Encrypted P2P | files never touch our servers</span>
+              </div>
+            </>
+          ) : (
+            /* Receive via 6-digit CodeSlots */
+            <div className="px-6 pb-8 pt-7 text-center sm:px-7">
+              <h1 className="font-display text-[30px] font-bold leading-[1.1] tracking-[-0.03em] text-slate-900 dark:text-white">
+                Enter transfer code
+              </h1>
+              <p className="mt-1.5 text-[14px] text-slate-500 dark:text-slate-400">
+                Type or paste the 6-digit code from the sender.
+              </p>
+
+              <div className="mt-6 flex justify-center">
+                <CodeSlots
+                  length={6}
+                  value={joinCode}
+                  onChange={(val) => {
+                    setJoinCode(val);
+                    if (joinError) setJoinError(null);
+                    if (joinStatus === 'error') setJoinStatus('idle');
+                  }}
+                  onComplete={handleJoinByCode}
+                  status={joinStatus}
+                  disabled={joinLoading}
+                  autoFocus
+                  size={48}
+                  gap={8}
+                  radius={14}
+                  className="ferry-code-slots"
+                  aria-label="Six-digit pairing code"
+                />
+              </div>
+
+              {joinError && (
+                <p role="alert" className="mt-3 text-[13px] font-medium text-rose-600 dark:text-rose-400">
+                  {joinError}
+                </p>
               )}
 
-              <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
-                <span className="text-[12px] text-[#7a7a7a] dark:text-[#cccccc]/70">
-                  Keep this tab open while sharing.
-                </span>
-
-                <button
-                  type="button"
-                  disabled={state.lifecycle === 'creating'}
-                  onClick={() => {
-                    requestNotificationPermission();
-                    startSession();
-                  }}
-                  className="liquid-btn-primary inline-flex cursor-pointer items-center gap-2 rounded-full px-6 py-2.5 text-[14px] font-medium text-white disabled:opacity-60"
-                >
-                  {state.lifecycle === 'creating' ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Creating…
-                    </>
-                  ) : (
-                    <>Create Transfer</>
-                  )}
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={joinCode.replace(/\D/g, '').length !== 6 || joinLoading}
+                onClick={() => handleJoinByCode(joinCode)}
+                className="btn-primary jiggle-hover jiggle-tap mt-6 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full py-3 text-[15px] font-semibold disabled:opacity-45"
+              >
+                {joinLoading ? (
+                  <>
+                    <CircleNotch size={18} className="animate-spin" />
+                    Connecting…
+                  </>
+                ) : (
+                  <>
+                    Join transfer
+                    <ArrowRight size={17} weight="bold" />
+                  </>
+                )}
+              </button>
             </div>
           )}
-        </>
-      ) : (
-        /* Active Session Dashboard */
-        <div ref={activeGridRef} className="grid w-full min-w-0 items-start gap-5 sm:gap-6 lg:grid-cols-5">
-          <div className="liquid-glass flex w-full min-w-0 flex-col items-center justify-between overflow-hidden rounded-[26px] p-5 text-center sm:rounded-[30px] sm:p-6 lg:col-span-2">
-            <div className="w-full min-w-0">
-              <div className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-[#34C759]/15 px-3 py-1 text-[11px] font-semibold text-[#248A3D] dark:bg-[#30D158]/20 dark:text-[#30D158]">
-                <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[#34C759]" />
-                <span className="truncate">Online · {activeExpiry.hint}</span>
-              </div>
-              <h2 className="mt-3 truncate text-[19px] font-semibold tracking-[-0.02em] text-[#1d1d1f] dark:text-white">
-                {label || 'Ready to Scan'}
-              </h2>
-              <p className="mt-0.5 text-[13px] text-[#7a7a7a] dark:text-[#cccccc]/70">
-                Scan or copy the link
-              </p>
-            </div>
+        </div>
+      ) : state.lifecycle === 'transferring' || state.lifecycle === 'completed' ? (
+        /* =========================================================
+           TRANSFERRING / COMPLETED: Focused Single Card
+           ========================================================= */
+        <div ref={cardRef} className="w-full max-w-[460px] space-y-4">
+          <SpeedSparkline
+            speedBps={state.speedBps}
+            history={state.speedHistory}
+            transferredBytes={transferredBytes}
+            totalBytes={requestedTotalBytes}
+            label={state.lifecycle === 'completed' ? 'Transfer complete' : 'Sending'}
+            diagnostics={state.diagnostics}
+            currentFileName={activeFileInfo?.name}
+            fileIndex={activeFileInfo?.index}
+            fileCount={activeFileInfo?.count}
+          />
 
-            <div className="relative my-5 overflow-hidden rounded-[22px] border border-black/[0.07] bg-white p-3.5 shadow-[0_2px_10px_rgba(0,0,0,0.04)] sm:p-4 dark:border-white/[0.15]">
-              <div className="animate-scan-sweep pointer-events-none absolute inset-x-0 top-0 h-10 bg-gradient-to-b from-[#2997ff]/20 to-transparent" />
-              {state.shareUrl && (
-                <QRCodeSVG
-                  value={state.shareUrl}
-                  size={180}
-                  level="M"
-                  bgColor="#ffffff"
-                  fgColor="#1d1d1f"
-                />
-              )}
-            </div>
-
-            <div className="w-full min-w-0 space-y-2.5">
-              <div className="flex w-full min-w-0 items-center gap-2 rounded-[14px] border border-black/[0.08] bg-black/[0.035] p-1.5 pl-3 dark:border-white/[0.1] dark:bg-white/[0.06]">
-                <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[#555555] dark:text-[#cccccc]">
-                  {state.shareUrl}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleCopy}
-                  className="liquid-btn-primary inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[12px] font-medium text-white"
-                >
-                  {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copied ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-
-              <div className="flex w-full min-w-0 gap-2">
-                {'share' in navigator && (
-                  <button
-                    type="button"
-                    onClick={handleNativeShare}
-                    className="liquid-glass-pill inline-flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 py-2 text-[13px] font-medium text-[#1d1d1f] transition-transform active:scale-[0.97] dark:text-white"
-                  >
-                    <Share2 className="h-3.5 w-3.5 shrink-0" />
-                    Share
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={endSession}
-                  className="inline-flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[#FF3B30]/20 bg-[#FF3B30]/10 px-3 py-2 text-[13px] font-medium text-[#FF3B30] transition-all hover:bg-[#FF3B30]/18 active:scale-[0.97] dark:border-[#FF453A]/25 dark:text-[#FF453A]"
-                >
-                  <Power className="h-3.5 w-3.5 shrink-0" />
-                  End
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex w-full min-w-0 flex-col gap-5 lg:col-span-3">
-            <PeerLinkVisualizer
-              connected={state.recipientConnected}
-              transferring={state.lifecycle === 'transferring'}
-              connectionMode={state.connectionMode}
-              role="sender"
-            />
-
-            {(state.lifecycle === 'transferring' || state.lifecycle === 'completed') && (
-              <SpeedSparkline
-                speedBps={state.speedBps}
-                history={state.speedHistory}
-                transferredBytes={transferredBytes}
-                totalBytes={requestedTotalBytes}
-              />
-            )}
-
-            {state.lifecycle === 'completed' && (
-              <div className="liquid-glass flex items-center gap-3 rounded-[20px] px-4 py-3.5 text-[#248A3D] dark:text-[#30D158]">
-                <CheckCircle2 className="h-5 w-5 shrink-0" />
-                <div>
-                  <div className="text-[14px] font-semibold">Transfer Complete</div>
-                  <div className="text-[12px] opacity-90">
-                    All files received and verified.
+          <div className="ferry-card overflow-hidden rounded-[26px]">
+            <div className="p-5">
+              {state.lifecycle === 'completed' && (
+                <div className="mb-4 flex items-center gap-3 rounded-2xl bg-emerald-50 px-4 py-3 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  <CheckCircle size={24} weight="fill" className="jiggle-float shrink-0 text-emerald-500" />
+                  <div className="text-[13px]">
+                    <div className="font-bold">All files received &amp; verified</div>
+                    <div className="opacity-80">SHA-256 integrity check passed.</div>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            <div className="liquid-glass rounded-[28px] p-5">
-              <div className="flex items-center justify-between gap-2 pb-3">
-                <div>
-                  <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-[#1d1d1f] dark:text-white">
-                    Files ({items.length})
-                  </h3>
-                  <p className="tabular-nums text-[12px] text-[#7a7a7a] dark:text-[#cccccc]/70">
-                    {formatBytes(totalSize)}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#0071e3]/20 bg-[#0071e3]/10 px-3.5 py-1.5 text-[12px] font-semibold text-[#0066cc] transition-colors hover:bg-[#0071e3]/18 dark:border-[#2997ff]/25 dark:bg-[#2997ff]/20 dark:text-[#2997ff]"
-                >
-                  <FilePlus2 className="h-3.5 w-3.5" />
-                  Add
-                </button>
-              </div>
-
-              <div className="max-h-80 divide-y divide-black/[0.05] overflow-y-auto pr-1 dark:divide-white/[0.07]">
+              <div className="max-h-60 divide-y divide-slate-100 overflow-y-auto dark:divide-white/[0.06]">
                 {items.map((item) => (
                   <FileRow
                     key={item.meta.id}
@@ -658,6 +684,177 @@ export const SenderView: React.FC = () => {
                 ))}
               </div>
             </div>
+
+            <div className="ferry-card-well flex items-center justify-between gap-3 border-t border-slate-200/70 px-5 py-3.5 dark:border-white/[0.06]">
+              <span className="text-[12px] font-medium text-slate-600 dark:text-slate-300">
+                {state.lifecycle === 'completed'
+                  ? 'You can safely close this tab.'
+                  : 'Keep this tab open while sending.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  endSession();
+                  if (state.lifecycle === 'completed') setItems([]);
+                }}
+                className="ferry-pill jiggle-hover jiggle-tap cursor-pointer rounded-full px-3.5 py-1.5 text-[12px] font-semibold text-slate-800 dark:text-white"
+              >
+                {state.lifecycle === 'completed' ? 'Send another' : 'End'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* =========================================================
+           READY TO SEND: Iconic Single Centered Card
+           (QR + Copy Link + Big Bricolage 6-digit Code + Status)
+           ========================================================= */
+        <div ref={cardRef} className="ferry-card w-full max-w-[440px] overflow-hidden rounded-[28px] text-center">
+          <div className="px-6 pb-6 pt-8 sm:px-8">
+            <h1 className="font-display text-[30px] font-bold leading-[1.08] tracking-[-0.03em] text-slate-900 sm:text-[34px] dark:text-white">
+              {state.recipientConnected ? 'Connected' : 'Ready to send'}
+            </h1>
+            <p className="mt-1.5 text-[14px] text-slate-500 dark:text-slate-400">
+              {label ? `${label} · ` : ''}Open this link on the other device.
+            </p>
+
+            {/* Official Themed QR with Ferry Logo in Center */}
+            <div className="jiggle-soft-hover mx-auto my-6 inline-flex overflow-hidden rounded-[24px] border border-slate-200/80 bg-white p-3.5 shadow-[0_8px_28px_-10px_rgba(37,99,235,0.22)]">
+              <div className="relative">
+                <div className="animate-scan-sweep pointer-events-none absolute inset-x-0 top-0 h-9 bg-gradient-to-b from-[#3b6ef5]/20 to-transparent" />
+                {state.shareUrl && (
+                  <QRCodeSVG
+                    value={state.shareUrl}
+                    size={180}
+                    level="H"
+                    bgColor="#ffffff"
+                    fgColor="#1e3a8a"
+                    imageSettings={{
+                      src: '/favicon.svg?v=5',
+                      height: 36,
+                      width: 42,
+                      excavate: true,
+                    }}
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* Inline Copy Link Pill + Share */}
+            <div className="flex w-full items-center gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-slate-200 bg-slate-50/90 py-1.5 pl-3.5 pr-1.5 dark:border-white/10 dark:bg-white/[0.06]">
+                <LinkSimple size={15} className="shrink-0 text-slate-400" />
+                <span className="min-w-0 flex-1 truncate text-left text-[12px] text-slate-600 dark:text-slate-300">
+                  {displayShortUrl}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyLink}
+                  className="ferry-pill jiggle-tap inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-semibold text-slate-900 dark:text-white"
+                >
+                  {copiedLink ? <Check size={13} weight="bold" className="text-emerald-600" /> : <Copy size={13} />}
+                  {copiedLink ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+
+              {'share' in navigator && (
+                <button
+                  type="button"
+                  onClick={handleNativeShare}
+                  aria-label="Share link"
+                  title="Share link"
+                  className="ferry-pill jiggle-hover jiggle-tap flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-700 dark:text-white"
+                >
+                  <ShareNetwork size={16} weight="bold" />
+                </button>
+              )}
+            </div>
+
+            {/* Big Expressive Bricolage Grotesque 6-Digit Code */}
+            <button
+              type="button"
+              onClick={handleCopyCode}
+              title="Click to copy 6-digit code"
+              className="jiggle-hover jiggle-tap group mt-6 block w-full cursor-pointer rounded-2xl py-1 transition-colors hover:bg-slate-50 dark:hover:bg-white/[0.04]"
+            >
+              <div className="font-display tabular-nums text-[44px] font-bold leading-none tracking-[0.06em] text-slate-900 sm:text-[48px] dark:text-white">
+                {formattedCode}
+              </div>
+              <div className="mt-1.5 text-[12px] text-slate-500 dark:text-slate-400">
+                {copiedCode ? (
+                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                    Code copied!
+                  </span>
+                ) : (
+                  'Or type this code on the other device'
+                )}
+              </div>
+            </button>
+
+            {/* Status Pill */}
+            <div className="mt-5 inline-flex items-center gap-2 rounded-full bg-[#eef2ff] px-3.5 py-1.5 text-[12px] font-semibold text-[#3b6ef5] dark:bg-[#3b6ef5]/20 dark:text-[#8eb0ff]">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  state.recipientConnected
+                    ? 'bg-emerald-500'
+                    : 'animate-pulse bg-[#3b6ef5] dark:bg-[#7da3ff]'
+                }`}
+              />
+              {state.recipientConnected
+                ? 'Peer connected - ready to send'
+                : 'Waiting for the other device'}
+            </div>
+          </div>
+
+          {/* Tinted Bottom Strip (Honest P2P lifecycle + files drawer) */}
+          <div className="ferry-card-well border-t border-slate-200/70 px-6 py-4 dark:border-white/[0.06]">
+            <div className="flex items-center justify-center gap-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200">
+              <CloudSlash size={15} weight="duotone" className="shrink-0 text-[#3b6ef5] dark:text-[#7da3ff]" />
+              <span>This link stops working when you close this tab.</span>
+            </div>
+
+            <div className="mt-3 flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowFilesDrawer((v) => !v)}
+                className="ferry-pill jiggle-hover jiggle-tap inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold text-slate-800 dark:text-white"
+              >
+                <span>
+                  {items.length} {items.length === 1 ? 'file' : 'files'} · {formatBytes(totalSize)}
+                </span>
+                {showFilesDrawer ? <CaretUp size={12} /> : <CaretDown size={12} />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="ferry-pill jiggle-hover jiggle-tap inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-semibold text-[#3b6ef5] dark:text-[#8eb0ff]"
+              >
+                <FilePlus size={14} weight="bold" />
+                Add
+              </button>
+
+              <button
+                type="button"
+                onClick={endSession}
+                className="jiggle-tap inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-semibold text-rose-600 transition-colors hover:bg-rose-500/10 dark:text-rose-400"
+              >
+                <Power size={14} weight="bold" />
+                End
+              </button>
+            </div>
+
+            {showFilesDrawer && (
+              <div className="animate-pop-in mt-3 max-h-48 divide-y divide-slate-200/60 overflow-y-auto rounded-2xl bg-white p-1.5 text-left dark:divide-white/[0.06] dark:bg-white/[0.04]">
+                {items.map((item) => (
+                  <FileRow
+                    key={item.meta.id}
+                    file={item.meta}
+                    progress={state.fileProgress[item.meta.id]}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

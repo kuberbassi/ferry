@@ -1,48 +1,47 @@
 import React from 'react';
+import {
+  Desktop,
+  DeviceMobile,
+  LockSimple,
+  Broadcast,
+} from '@phosphor-icons/react';
 import { ConnectionMode } from '../lib/protocol';
-import { Laptop, Smartphone, Lock, Radio } from 'lucide-react';
+
+export const FerryMark: React.FC<{ className?: string }> = ({ className = 'h-8 w-9' }) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 600 500"
+    className={className}
+    role="img"
+    aria-label="Ferry logo mark"
+  >
+    <defs>
+      <linearGradient id="ferryMarkUpper" x1="95" y1="100" x2="510" y2="300" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stopColor="#36D7F4" />
+        <stop offset=".48" stopColor="#258BFA" />
+        <stop offset="1" stopColor="#08CFE5" />
+      </linearGradient>
+      <linearGradient id="ferryMarkLower" x1="100" y1="260" x2="425" y2="455" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stopColor="#35D4F2" />
+        <stop offset=".5" stopColor="#648BFA" />
+        <stop offset="1" stopColor="#A56AF4" />
+      </linearGradient>
+    </defs>
+    <path
+      fill="url(#ferryMarkUpper)"
+      d="M 92 438 C 107 365, 117 291, 147 221 C 181 142, 244 101, 322 101 H 507 C 516 101, 520 108, 516 116 C 497 157, 478 186, 453 204 C 431 220, 404 225, 368 225 H 279 C 225 225, 184 250, 154 294 C 127 334, 109 391, 92 438 Z"
+    />
+    <path
+      fill="url(#ferryMarkLower)"
+      d="M 92 438 C 111 365, 135 315, 171 283 C 201 257, 237 246, 280 246 H 433 C 442 246, 446 253, 441 262 C 424 296, 405 322, 382 339 C 361 355, 337 360, 307 360 H 260 C 214 360, 176 379, 143 411 C 124 429, 107 450, 91 474 C 85 483, 76 478, 79 467 C 82 456, 87 446, 92 438 Z"
+    />
+  </svg>
+);
 
 export const FerryLogo: React.FC<{ className?: string }> = ({ className = '' }) => (
-  <div className={`group inline-flex items-center gap-2.5 select-none ${className}`}>
-    {/* Apple App-Icon Squircle containing the custom Ferry mark */}
-    <div className="relative flex h-9 w-9 items-center justify-center overflow-hidden rounded-[10px] bg-gradient-to-b from-[#38BDF8] via-[#0071e3] to-[#082870] shadow-[inset_0_1px_1px_rgba(255,255,255,0.6),inset_0_-1px_2px_rgba(0,0,0,0.28),0_4px_14px_rgba(0,113,227,0.35)] ring-1 ring-white/20 ring-inset transition-transform duration-300 group-hover:scale-[1.06]">
-      {/* Seamless top radial specular sheen */}
-      <div
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            'radial-gradient(circle at 50% 6%, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.08) 55%, transparent 100%)',
-        }}
-      />
-
-      <svg
-        xmlns="http://www.w3.org/2000/svg"
-        viewBox="0 0 600 480"
-        className="relative h-[26px] w-[30px] translate-y-[0.5px] drop-shadow-[0_1px_2px_rgba(4,22,66,0.28)]"
-        role="img"
-        aria-label="Ferry icon"
-      >
-        <g fill="#ffffff">
-          {/* Four-point navigation star */}
-          <path
-            d="M446 18 C454 63 467 76 512 84 C467 92 454 105 446 150 C438 105 425 92 380 84 C425 76 438 63 446 18 Z"
-            className="origin-[446px_84px] transition-transform duration-500 group-hover:scale-110"
-          />
-          {/* Sweeping crescent navigation arc */}
-          <path d="M89 358 C56 294 38 198 92 114 C146 32 278 14 398 66 C304 42 210 60 148 130 C96 188 86 276 89 358 Z" />
-          {/* Upper bridge & radar fin */}
-          <path d="M216 186 C252 172 298 166 336 168 C356 170 368 178 384 198 C350 200 304 206 246 221 C254 205 256 196 216 186 Z" />
-          {/* Mid cabin arch */}
-          <path d="M106 359 C130 318 154 282 177 258 C185 250 198 245 216 240 C272 225 344 212 398 214 C418 215 430 220 444 231 L475 255 L450 256 L422 237 C382 235 330 242 276 254 C266 257 258 264 250 276 L232 305 C192 319 148 338 106 359 Z" />
-          {/* Main hull */}
-          <path d="M174 349 C292 296 440 264 579 271 C583 271 584 274 581 277 C548 317 516 356 486 400 C448 400 412 388 368 370 C306 344 242 338 174 349 Z" />
-          {/* Sweeping wave */}
-          <path d="M13 447 C72 386 134 358 194 362 C252 366 308 400 370 410 C426 420 482 414 534 401 C488 448 432 468 374 462 C314 456 260 412 196 402 C136 392 74 408 13 447 Z" />
-        </g>
-      </svg>
-    </div>
-
-    <span className="text-[18px] font-semibold tracking-[-0.025em] text-[#1d1d1f] dark:text-[#ffffff]">
+  <div className={`jiggle-icon-hover group inline-flex items-center gap-2 select-none ${className}`}>
+    <FerryMark className="jiggle-target h-7 w-8 shrink-0" />
+    <span className="font-display text-[20px] font-bold tracking-[-0.035em] text-slate-900 dark:text-white">
       Ferry
     </span>
   </div>
@@ -65,38 +64,38 @@ export const PeerLinkVisualizer: React.FC<PeerLinkVisualizerProps> = ({
     connectionMode === 'direct'
       ? 'Direct P2P · Encrypted'
       : connectionMode === 'relayed'
-      ? 'TURN Relayed · Encrypted'
+      ? 'Relayed (TURN) · Encrypted'
       : connected
       ? 'Connected · Encrypted'
-      : 'Waiting for Peer';
+      : 'Waiting for peer';
 
   return (
-    <div className="liquid-glass w-full min-w-0 overflow-hidden rounded-[22px] p-3.5 sm:p-4">
+    <div className="frosted-card jiggle-soft-hover w-full min-w-0 overflow-hidden rounded-[24px] p-4">
       <div className="flex w-full min-w-0 items-center justify-between gap-2 sm:gap-3">
-        <div className="flex items-center gap-2 sm:gap-3">
-          <div className="relative flex h-9 w-9 shrink-0 items-center justify-center sm:h-11 sm:w-11">
+        <div className="flex items-center gap-2.5 sm:gap-3">
+          <div className="relative flex h-10 w-10 shrink-0 items-center justify-center sm:h-11 sm:w-11">
             {!connected && (
-              <span className="animate-airdrop-ripple absolute inset-0 rounded-full border border-[#0071e3]/45 dark:border-[#2997ff]/45" />
+              <span className="animate-airdrop-ripple absolute inset-0 rounded-full border border-[#258bfa]/45 dark:border-[#36d7f4]/45" />
             )}
             <div
-              className={`relative flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-11 sm:w-11 ${
+              className={`jiggle-hover relative flex h-10 w-10 items-center justify-center rounded-2xl transition-colors sm:h-11 sm:w-11 ${
                 connected
-                  ? 'bg-[#0071e3]/15 text-[#0066cc] dark:bg-[#2997ff]/20 dark:text-[#2997ff]'
-                  : 'bg-black/[0.05] text-[#7a7a7a] dark:bg-white/[0.08] dark:text-[#cccccc]'
+                  ? 'bg-[#258bfa]/15 text-[#1d6df2] dark:bg-[#36d7f4]/18 dark:text-[#36d7f4]'
+                  : 'bg-slate-900/[0.06] text-slate-500 dark:bg-white/[0.09] dark:text-slate-300'
               }`}
             >
               {role === 'sender' ? (
-                <Laptop className="h-4 w-4 sm:h-5 sm:w-5" />
+                <Desktop size={20} weight="duotone" />
               ) : (
-                <Smartphone className="h-4 w-4 sm:h-5 sm:w-5" />
+                <DeviceMobile size={20} weight="duotone" />
               )}
             </div>
           </div>
           <div className="hidden xs:block sm:block">
-            <div className="text-[12px] font-semibold tracking-[-0.01em] text-[#1d1d1f] sm:text-[13px] dark:text-white">
-              This Device
+            <div className="text-[13px] font-semibold text-slate-900 dark:text-white">
+              This device
             </div>
-            <div className="text-[10px] text-[#7a7a7a] sm:text-[11px] dark:text-[#cccccc]/70">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
               {role === 'sender' ? 'Sender' : 'Recipient'}
             </div>
           </div>
@@ -110,11 +109,11 @@ export const PeerLinkVisualizer: React.FC<PeerLinkVisualizerProps> = ({
               x2="116"
               y2="10"
               stroke="currentColor"
-              strokeWidth="1.75"
+              strokeWidth="2"
               className={
                 connected
-                  ? 'text-[#0071e3]/30 dark:text-[#2997ff]/30'
-                  : 'text-black/[0.08] dark:text-white/[0.12]'
+                  ? 'text-[#258bfa]/30 dark:text-[#36d7f4]/30'
+                  : 'text-slate-400/35 dark:text-slate-500/35'
               }
             />
             {connected && (
@@ -124,12 +123,12 @@ export const PeerLinkVisualizer: React.FC<PeerLinkVisualizerProps> = ({
                 x2="116"
                 y2="10"
                 stroke="currentColor"
-                strokeWidth="2.25"
+                strokeWidth="2.5"
                 strokeLinecap="round"
                 className={
                   transferring
-                    ? 'animate-dash-flow text-[#0071e3] dark:text-[#2997ff]'
-                    : 'text-[#34C759] dark:text-[#30D158]'
+                    ? 'animate-dash-flow text-[#258bfa] dark:text-[#36d7f4]'
+                    : 'text-[#0d8a4b] dark:text-[#34d399]'
                 }
               />
             )}
@@ -139,47 +138,47 @@ export const PeerLinkVisualizer: React.FC<PeerLinkVisualizerProps> = ({
               <span
                 title={
                   connectionMode === 'relayed'
-                    ? 'Traffic routed via TURN relay; WebRTC DTLS still encrypts file contents end-to-end.'
+                    ? 'Packets forwarded via TURN relay (no storage); WebRTC DTLS encrypts file contents.'
                     : 'Direct peer-to-peer WebRTC connection encrypted with DTLS.'
                 }
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium sm:px-2.5 sm:text-[11px] ${
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                   connectionMode === 'relayed'
-                    ? 'bg-[#FF9500]/15 text-[#FF9500]'
-                    : 'bg-[#34C759]/15 text-[#248A3D] dark:bg-[#30D158]/20 dark:text-[#30D158]'
+                    ? 'bg-amber-500/15 text-amber-800 dark:bg-amber-400/18 dark:text-amber-300'
+                    : 'bg-emerald-500/15 text-emerald-800 dark:bg-emerald-400/18 dark:text-emerald-300'
                 }`}
               >
-                <Lock className="h-2.5 w-2.5 shrink-0" />
+                <LockSimple size={11} weight="bold" className="shrink-0" />
                 {modeLabel}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-black/[0.05] px-2 py-0.5 text-[10px] font-medium text-[#7a7a7a] sm:px-2.5 sm:text-[11px] dark:bg-white/[0.08] dark:text-[#cccccc]">
-                <Radio className="h-2.5 w-2.5 shrink-0 animate-pulse text-[#0071e3] dark:text-[#2997ff]" />
+              <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-slate-900/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-white/[0.1] dark:text-slate-300">
+                <Broadcast size={12} weight="bold" className="shrink-0 animate-pulse text-[#258bfa] dark:text-[#36d7f4]" />
                 {modeLabel}
               </span>
             )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex items-center gap-2.5 sm:gap-3">
           <div className="hidden text-right xs:block sm:block">
-            <div className="text-[12px] font-semibold tracking-[-0.01em] text-[#1d1d1f] sm:text-[13px] dark:text-white">
+            <div className="text-[13px] font-semibold text-slate-900 dark:text-white">
               {role === 'sender' ? 'Recipient' : 'Sender'}
             </div>
-            <div className="text-[10px] text-[#7a7a7a] sm:text-[11px] dark:text-[#cccccc]/70">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
               {connected ? 'Connected' : 'Pending'}
             </div>
           </div>
           <div
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-all sm:h-11 sm:w-11 ${
+            className={`jiggle-hover flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl transition-all sm:h-11 sm:w-11 ${
               connected
-                ? 'bg-[#34C759]/15 text-[#248A3D] dark:bg-[#30D158]/20 dark:text-[#30D158]'
-                : 'border border-dashed border-black/15 bg-black/[0.03] text-[#AEAEB2] dark:border-white/20 dark:bg-white/[0.04]'
+                ? 'bg-emerald-500/15 text-emerald-700 dark:bg-emerald-400/18 dark:text-emerald-300'
+                : 'border border-dashed border-slate-400/45 bg-slate-900/[0.03] text-slate-400 dark:border-white/20 dark:bg-white/[0.04]'
             }`}
           >
             {role === 'sender' ? (
-              <Smartphone className="h-4 w-4 sm:h-5 sm:w-5" />
+              <DeviceMobile size={20} weight="duotone" />
             ) : (
-              <Laptop className="h-4 w-4 sm:h-5 sm:w-5" />
+              <Desktop size={20} weight="duotone" />
             )}
           </div>
         </div>
