@@ -1,5 +1,6 @@
 const SHARE_DB_NAME = 'ferry-share-target';
 const SHARE_STORE_NAME = 'pending';
+const SHARE_MAX_AGE_MS = 10 * 60 * 1000; // Discard stale handoffs older than 10 min
 
 export interface SharedPayload {
   files: File[];
@@ -38,6 +39,10 @@ export async function consumePendingSharedPayload(): Promise<SharedPayload | nul
         const result = getReq.result as SharedPayload | undefined;
         if (result && Array.isArray(result.files) && result.files.length > 0) {
           store.delete('latest');
+          if (result.receivedAt && Date.now() - result.receivedAt > SHARE_MAX_AGE_MS) {
+            resolve(null);
+            return;
+          }
           resolve(result);
         } else {
           resolve(null);

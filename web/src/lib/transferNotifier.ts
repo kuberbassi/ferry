@@ -48,8 +48,8 @@ async function showSystemNotification(
   const options: NotificationOptions = {
     body,
     tag: NOTIFICATION_TAG,
-    icon: '/icon-192.png?v=5',
-    badge: '/icon-192.png?v=5',
+    icon: '/ferry-app-192.png',
+    badge: '/ferry-app-192.png',
     silent,
   };
 

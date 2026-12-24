@@ -1,6 +1,11 @@
-const CACHE_NAME = 'ferry-shell-v6';
+const CACHE_NAME = 'ferry-shell-v7';
 const SHARE_DB_NAME = 'ferry-share-target';
 const SHARE_STORE_NAME = 'pending';
+// Safe ceiling for OS Share Sheet -> Service Worker -> IndexedDB handoff.
+// Larger files (e.g. 4 GB+) would OOM/hang the SW if buffered in memory;
+// redirect immediately so the user can pick them directly from disk via Choose files.
+const MAX_SHARE_TARGET_BYTES = 500 * 1024 * 1024;
+const SHARE_PARSE_TIMEOUT_MS = 10_000;
 
 function openShareDb() {
   return new Promise((resolve, reject) => {
@@ -29,7 +34,19 @@ async function savePendingShare(payload) {
       db.close();
       reject(tx.error);
     };
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error || new Error('IndexedDB transaction aborted'));
+    };
   });
+}
+
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('share_timeout')), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 function buildTextFileIfNeeded(title, text, url) {
@@ -54,11 +71,11 @@ self.addEventListener('install', (event) => {
         .addAll([
           '/',
           '/manifest.webmanifest',
-          '/favicon.svg?v=5',
-          '/icon-192.png?v=5',
-          '/icon-512.png?v=5',
-          '/icon-maskable-512.png?v=5',
-          '/apple-touch-icon.png?v=5',
+          '/favicon.svg?v=6',
+          '/ferry-app-192.png',
+          '/ferry-app-512.png',
+          '/ferry-app-maskable-512.png',
+          '/ferry-apple-180.png',
         ])
         .catch(() => {})
     )
@@ -91,13 +108,28 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname === '/share-target' && event.request.method === 'POST') {
     event.respondWith(
       (async () => {
+        // Fast-path guard: check Content-Length BEFORE parsing multipart body in RAM
+        const rawLen = event.request.headers.get('content-length');
+        if (rawLen) {
+          const parsedLen = Number(rawLen);
+          if (Number.isFinite(parsedLen) && parsedLen > MAX_SHARE_TARGET_BYTES) {
+            return Response.redirect('/?share_error=too_large', 303);
+          }
+        }
+
         try {
-          const formData = await event.request.formData();
+          const formData = await withTimeout(event.request.formData(), SHARE_PARSE_TIMEOUT_MS);
           const title = formData.get('title');
           const text = formData.get('text');
           const sharedUrl = formData.get('url');
           const rawFiles = formData.getAll('files');
           const files = rawFiles.filter((entry) => entry instanceof File && entry.name);
+
+          // Secondary size guard when Content-Length is absent or chunked
+          const totalBytes = files.reduce((sum, f) => sum + (f.size || 0), 0);
+          if (totalBytes > MAX_SHARE_TARGET_BYTES) {
+            return Response.redirect('/?share_error=too_large', 303);
+          }
 
           if (files.length === 0) {
             const noteFile = buildTextFileIfNeeded(title, text, sharedUrl);
@@ -108,17 +140,21 @@ self.addEventListener('fetch', (event) => {
 
           if (files.length > 0) {
             const label = typeof title === 'string' && title.trim() ? title.trim().slice(0, 80) : '';
-            await savePendingShare({ files, label, receivedAt: Date.now() });
+            await withTimeout(
+              savePendingShare({ files, label, receivedAt: Date.now() }),
+              SHARE_PARSE_TIMEOUT_MS
+            );
             if (typeof BroadcastChannel !== 'undefined') {
               const ch = new BroadcastChannel('ferry-share-target');
               ch.postMessage({ type: 'shared' });
               ch.close();
             }
           }
-        } catch {
-          // Ignore malformed share payloads and still open Ferry cleanly
+          return Response.redirect('/?shared=1', 303);
+        } catch (err) {
+          const reason = err && err.message === 'share_timeout' ? 'timeout' : 'failed';
+          return Response.redirect(`/?share_error=${reason}`, 303);
         }
-        return Response.redirect('/?shared=1', 303);
       })()
     );
     return;

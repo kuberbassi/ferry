@@ -69,6 +69,7 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [addedToast, setAddedToast] = useState<string | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   // 6-digit code join state (react-bits CodeSlots)
@@ -106,16 +107,35 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
     }, 2600);
   };
 
-  // PWA share target support
+  // PWA share target support (including graceful errors for oversized 4 GB+ shared files)
   useEffect(() => {
     let active = true;
     const loadShared = async () => {
+      const initialUrl = new URL(window.location.href);
+      const errParam = initialUrl.searchParams.get('share_error');
+      if (errParam) {
+        setHomeMode('send');
+        setShareError(
+          errParam === 'too_large'
+            ? 'Files over 500 MB cannot be handed off via the OS Share menu without hanging the browser. Tap "Choose files" below to stream large files (even 40 GB+) directly from disk.'
+            : errParam === 'timeout'
+              ? 'The OS Share menu handoff timed out. Tap "Choose files" below to pick your file directly.'
+              : 'Could not import the shared file. Tap "Choose files" below to select it directly.'
+        );
+        initialUrl.searchParams.delete('share_error');
+        initialUrl.searchParams.delete('shared');
+        if (initialUrl.pathname === '/share-target') initialUrl.pathname = '/';
+        window.history.replaceState({}, '', initialUrl.toString());
+        return;
+      }
+
       const payload = await consumePendingSharedPayload();
       if (!active || !payload) return;
       const collected = collectFromFileList(payload.files);
       if (collected.length > 0) {
         setItems((prev) => mergeLocalItems(prev, collected));
         setHomeMode('send');
+        setShareError(null);
         showAddedToast(collected);
       }
       if (payload.label) setLabel((prev) => prev || payload.label || '');
@@ -404,6 +424,23 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
                 <p className="mt-1.5 text-[14px] text-slate-500 dark:text-slate-400">
                   Peer-to-peer between browsers. Zero storage.
                 </p>
+
+                {shareError && (
+                  <div
+                    role="alert"
+                    className="mt-4 flex items-start gap-2 rounded-2xl bg-amber-50 px-3.5 py-2.5 text-left text-[12px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+                  >
+                    <WarningCircle size={16} weight="fill" className="mt-0.5 shrink-0 text-amber-500" />
+                    <span className="flex-1">{shareError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setShareError(null)}
+                      className="cursor-pointer text-amber-700 hover:underline dark:text-amber-200"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
 
                 {/* Dynamic Drop Area: spacious initially, compact bar once files are queued */}
                 {items.length === 0 ? (
@@ -730,7 +767,7 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
                     bgColor="#ffffff"
                     fgColor="#1e3a8a"
                     imageSettings={{
-                      src: '/favicon.svg?v=5',
+                      src: '/favicon.svg?v=6',
                       height: 36,
                       width: 42,
                       excavate: true,
