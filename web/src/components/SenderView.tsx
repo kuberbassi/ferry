@@ -70,6 +70,7 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
   const [copiedCode, setCopiedCode] = useState(false);
   const [addedToast, setAddedToast] = useState<string | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
+  const [shareLoading, setShareLoading] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
 
   // 6-digit code join state (react-bits CodeSlots)
@@ -107,59 +108,106 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
     }, 2600);
   };
 
-  // PWA share target support (including graceful errors for oversized 4 GB+ shared files)
+  // PWA share target support: instant redirect + zero-copy SW postMessage handoff
   useEffect(() => {
     let active = true;
-    const loadShared = async () => {
-      const initialUrl = new URL(window.location.href);
-      const errParam = initialUrl.searchParams.get('share_error');
-      if (errParam) {
-        setHomeMode('send');
-        setShareError(
-          errParam === 'too_large'
-            ? 'Files over 500 MB cannot be handed off via the OS Share menu without hanging the browser. Tap "Choose files" below to stream large files (even 40 GB+) directly from disk.'
-            : errParam === 'timeout'
-              ? 'The OS Share menu handoff timed out. Tap "Choose files" below to pick your file directly.'
-              : 'Could not import the shared file. Tap "Choose files" below to select it directly.'
-        );
-        initialUrl.searchParams.delete('share_error');
-        initialUrl.searchParams.delete('shared');
-        if (initialUrl.pathname === '/share-target') initialUrl.pathname = '/';
-        window.history.replaceState({}, '', initialUrl.toString());
-        return;
-      }
 
-      const payload = await consumePendingSharedPayload();
-      if (!active || !payload) return;
+    const cleanShareUrl = () => {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('shared') || url.searchParams.has('share_error') || url.pathname === '/share-target') {
+        url.searchParams.delete('shared');
+        url.searchParams.delete('share_error');
+        if (url.pathname === '/share-target') url.pathname = '/';
+        window.history.replaceState({}, '', url.toString());
+      }
+    };
+
+    const applySharedPayload = (payload: { files?: File[]; label?: string }) => {
+      if (!active || !payload?.files?.length) return;
       const collected = collectFromFileList(payload.files);
       if (collected.length > 0) {
         setItems((prev) => mergeLocalItems(prev, collected));
         setHomeMode('send');
         setShareError(null);
+        setShareLoading(false);
         showAddedToast(collected);
       }
       if (payload.label) setLabel((prev) => prev || payload.label || '');
-      const url = new URL(window.location.href);
-      if (url.searchParams.has('shared') || url.pathname === '/share-target') {
-        url.searchParams.delete('shared');
-        if (url.pathname === '/share-target') url.pathname = '/';
-        window.history.replaceState({}, '', url.toString());
+      cleanShareUrl();
+    };
+
+    const claimFromSw = () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.controller?.postMessage({ type: 'claim_shared' });
+        navigator.serviceWorker.ready
+          .then((reg) => {
+            reg.active?.postMessage({ type: 'claim_shared' });
+          })
+          .catch(() => {});
       }
     };
+
+    const onSwMessage = (event: MessageEvent) => {
+      if (!active) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'shared_payload' && msg.payload) {
+        applySharedPayload(msg.payload);
+      } else if (msg.type === 'shared_ready') {
+        claimFromSw();
+      } else if (msg.type === 'shared_loading') {
+        setShareLoading(true);
+      } else if (msg.type === 'shared_error') {
+        setShareLoading(false);
+        setHomeMode('send');
+        setShareError(
+          'Your browser could not pass that file through the OS Share menu. Tap "Choose files" below to stream it directly from disk.'
+        );
+        cleanShareUrl();
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    const loadShared = async () => {
+      const initialUrl = new URL(window.location.href);
+      const errParam = initialUrl.searchParams.get('share_error');
+      if (errParam) {
+        setHomeMode('send');
+        setShareLoading(false);
+        setShareError(
+          'Your browser could not pass that file through the OS Share menu. Tap "Choose files" below to stream it directly from disk.'
+        );
+        cleanShareUrl();
+        return;
+      }
+
+      if (initialUrl.searchParams.get('shared') === 'pending') {
+        setShareLoading(true);
+        claimFromSw();
+      } else {
+        claimFromSw();
+      }
+
+      // Backwards-compatible fallback for older SW IndexedDB payloads
+      const payload = await consumePendingSharedPayload();
+      if (payload) applySharedPayload(payload);
+    };
+
     loadShared();
 
-    let channel: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== 'undefined') {
-      channel = new BroadcastChannel('ferry-share-target');
-      channel.onmessage = (event) => {
-        if (event.data?.type === 'shared') loadShared();
-      };
-    }
-    const onFocus = () => loadShared();
+    const onFocus = () => {
+      claimFromSw();
+    };
     window.addEventListener('focus', onFocus);
+
     return () => {
       active = false;
-      channel?.close();
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
       window.removeEventListener('focus', onFocus);
     };
   }, []);
@@ -424,6 +472,17 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
                 <p className="mt-1.5 text-[14px] text-slate-500 dark:text-slate-400">
                   Peer-to-peer between browsers. Zero storage.
                 </p>
+
+                {shareLoading && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="mt-4 flex items-center justify-center gap-2 rounded-2xl bg-[#eef2ff] px-3.5 py-2.5 text-[12px] font-medium text-[#3b6ef5] dark:bg-[#232327] dark:text-[#6b95ff]"
+                  >
+                    <CircleNotch size={15} className="animate-spin shrink-0" />
+                    <span>Loading shared file from OS menu...</span>
+                  </div>
+                )}
 
                 {shareError && (
                   <div

@@ -1,53 +1,12 @@
-const CACHE_NAME = 'ferry-shell-v7';
-const SHARE_DB_NAME = 'ferry-share-target';
-const SHARE_STORE_NAME = 'pending';
-// Safe ceiling for OS Share Sheet -> Service Worker -> IndexedDB handoff.
-// Larger files (e.g. 4 GB+) would OOM/hang the SW if buffered in memory;
-// redirect immediately so the user can pick them directly from disk via Choose files.
-const MAX_SHARE_TARGET_BYTES = 500 * 1024 * 1024;
-const SHARE_PARSE_TIMEOUT_MS = 10_000;
+const CACHE_NAME = 'ferry-shell-v8';
+const SHARE_MAX_AGE_MS = 10 * 60 * 1000;
 
-function openShareDb() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(SHARE_DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(SHARE_STORE_NAME)) {
-        db.createObjectStore(SHARE_STORE_NAME);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-async function savePendingShare(payload) {
-  const db = await openShareDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(SHARE_STORE_NAME, 'readwrite');
-    tx.objectStore(SHARE_STORE_NAME).put(payload, 'latest');
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error);
-    };
-    tx.onabort = () => {
-      db.close();
-      reject(tx.error || new Error('IndexedDB transaction aborted'));
-    };
-  });
-}
-
-function withTimeout(promise, ms) {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error('share_timeout')), ms);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
+// In-memory handoff avoids copying multi-GB Files into IndexedDB (zero duplicate disk write).
+// Chrome/Edge back formData() File entries with the original file handle/temp blob store,
+// so transferring them via postMessage to the open Ferry tab is instant even for heavy files.
+let pendingShare = null;
+let shareInFlight = false;
+let shareError = null;
 
 function buildTextFileIfNeeded(title, text, url) {
   const parts = [title, text, url].map((v) => (typeof v === 'string' ? v.trim() : '')).filter(Boolean);
@@ -61,6 +20,13 @@ function buildTextFileIfNeeded(title, text, url) {
     type: 'text/plain;charset=utf-8',
     lastModified: Date.now(),
   });
+}
+
+async function notifyClients(msg) {
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  for (const client of clients) {
+    client.postMessage(msg);
+  }
 }
 
 self.addEventListener('install', (event) => {
@@ -93,6 +59,29 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (!data || typeof data !== 'object') return;
+
+  if (data.type === 'claim_shared') {
+    const source = event.source;
+    if (!source || typeof source.postMessage !== 'function') return;
+
+    if (pendingShare) {
+      if (Date.now() - pendingShare.receivedAt <= SHARE_MAX_AGE_MS) {
+        source.postMessage({ type: 'shared_payload', payload: pendingShare });
+      }
+      pendingShare = null;
+      shareError = null;
+    } else if (shareInFlight) {
+      source.postMessage({ type: 'shared_loading' });
+    } else if (shareError) {
+      source.postMessage({ type: 'shared_error', reason: shareError });
+      shareError = null;
+    }
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
@@ -104,59 +93,47 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Handle Web Share Target POST from the OS share sheet (installed Android/Windows PWA)
+  // Handle Web Share Target POST from the OS share sheet (Android/Windows PWA).
+  // Redirect immediately so the app UI opens instantaneously, while parsing formData()
+  // in event.waitUntil without copying bytes into IndexedDB.
   if (url.pathname === '/share-target' && event.request.method === 'POST') {
-    event.respondWith(
-      (async () => {
-        // Fast-path guard: check Content-Length BEFORE parsing multipart body in RAM
-        const rawLen = event.request.headers.get('content-length');
-        if (rawLen) {
-          const parsedLen = Number(rawLen);
-          if (Number.isFinite(parsedLen) && parsedLen > MAX_SHARE_TARGET_BYTES) {
-            return Response.redirect('/?share_error=too_large', 303);
+    pendingShare = null;
+    shareError = null;
+    shareInFlight = true;
+
+    const handoffPromise = (async () => {
+      try {
+        const formData = await event.request.formData();
+        const title = formData.get('title');
+        const text = formData.get('text');
+        const sharedUrl = formData.get('url');
+        const rawFiles = formData.getAll('files');
+        const files = rawFiles.filter((entry) => entry instanceof File && entry.name);
+
+        if (files.length === 0) {
+          const noteFile = buildTextFileIfNeeded(title, text, sharedUrl);
+          if (noteFile) {
+            files.push(noteFile);
           }
         }
 
-        try {
-          const formData = await withTimeout(event.request.formData(), SHARE_PARSE_TIMEOUT_MS);
-          const title = formData.get('title');
-          const text = formData.get('text');
-          const sharedUrl = formData.get('url');
-          const rawFiles = formData.getAll('files');
-          const files = rawFiles.filter((entry) => entry instanceof File && entry.name);
-
-          // Secondary size guard when Content-Length is absent or chunked
-          const totalBytes = files.reduce((sum, f) => sum + (f.size || 0), 0);
-          if (totalBytes > MAX_SHARE_TARGET_BYTES) {
-            return Response.redirect('/?share_error=too_large', 303);
-          }
-
-          if (files.length === 0) {
-            const noteFile = buildTextFileIfNeeded(title, text, sharedUrl);
-            if (noteFile) {
-              files.push(noteFile);
-            }
-          }
-
-          if (files.length > 0) {
-            const label = typeof title === 'string' && title.trim() ? title.trim().slice(0, 80) : '';
-            await withTimeout(
-              savePendingShare({ files, label, receivedAt: Date.now() }),
-              SHARE_PARSE_TIMEOUT_MS
-            );
-            if (typeof BroadcastChannel !== 'undefined') {
-              const ch = new BroadcastChannel('ferry-share-target');
-              ch.postMessage({ type: 'shared' });
-              ch.close();
-            }
-          }
-          return Response.redirect('/?shared=1', 303);
-        } catch (err) {
-          const reason = err && err.message === 'share_timeout' ? 'timeout' : 'failed';
-          return Response.redirect(`/?share_error=${reason}`, 303);
+        if (files.length > 0) {
+          const label = typeof title === 'string' && title.trim() ? title.trim().slice(0, 80) : '';
+          pendingShare = { files, label, receivedAt: Date.now() };
+          shareInFlight = false;
+          await notifyClients({ type: 'shared_ready' });
+        } else {
+          shareInFlight = false;
         }
-      })()
-    );
+      } catch {
+        shareInFlight = false;
+        shareError = 'failed';
+        await notifyClients({ type: 'shared_error', reason: 'failed' });
+      }
+    })();
+
+    event.waitUntil(handoffPromise);
+    event.respondWith(Response.redirect('/?shared=pending', 303));
     return;
   }
 

@@ -70,7 +70,7 @@ Measured with **256 MB synthetic workloads** in Node.js (CPU and memory micro-be
 
 ### Installed Sharing (PWA)
 
-Install Ferry via Chrome on Android or Microsoft Edge on Windows to appear in the native OS Share menu (`share_target` in `manifest.webmanifest`, handled by `sw.js` cache `ferry-shell-v7`). To prevent the Service Worker from stalling or OOM-crashing on huge mobile shares, `POST /share-target` checks `Content-Length` and total file size against a **500 MB** handoff limit with a **10-second timeout**; larger files redirect immediately with a clear prompt to pick them directly via **Choose files**. Stale pending shares older than 10 minutes are discarded.
+Install Ferry via Chrome on Android or Microsoft Edge on Windows to appear in the native OS Share menu (`share_target` in `manifest.webmanifest`, handled by `sw.js` cache `ferry-shell-v8`). `POST /share-target` redirects immediately to `/?shared=pending` so the app opens without blocking, parses `formData()` in `event.waitUntil()`, and hands the `File` references straight to the window via `postMessage` without copying bytes into IndexedDB.
 
 ### Stack
 
