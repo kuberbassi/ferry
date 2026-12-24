@@ -10,6 +10,7 @@ import {
   encodeChunkFrame,
   ExpiryPolicy,
   FileProgressState,
+  INITIAL_IN_FLIGHT_WINDOW_BYTES,
   MAX_BUFFERED_AMOUNT,
   MAX_CONCURRENT_FILES,
   PROTOCOL_VERSION,
@@ -107,6 +108,9 @@ export function useSenderSession(
   const lastSampleTsRef = useRef(performance.now());
   const stopStatsTimerRef = useRef<(() => void) | null>(null);
   const ackedBytesRef = useRef<Map<string, number>>(new Map());
+  const ackWaitersRef = useRef<Set<() => void>>(new Set());
+  const hasReceivedAnyAckRef = useRef(false);
+  const inFlightBytesRef = useRef(0);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const activeStreamGenRef = useRef<Map<string, number>>(new Map());
   const backpressureWaitMsRef = useRef(0);
@@ -163,6 +167,11 @@ export function useSenderSession(
     cancelledFilesRef.current.clear();
     pendingCandidatesRef.current = [];
     activeStreamGenRef.current.clear();
+    ackedBytesRef.current.clear();
+    hasReceivedAnyAckRef.current = false;
+    inFlightBytesRef.current = 0;
+    for (const wake of ackWaitersRef.current) wake();
+    ackWaitersRef.current.clear();
   }, []);
 
   const resetInflightProgress = useCallback(() => {
@@ -180,6 +189,38 @@ export function useSenderSession(
       };
     });
   }, []);
+
+  const waitForInFlightWindow = (
+    dc: RTCDataChannel,
+    fileId: string,
+    sentBytes: number
+  ): Promise<void> => {
+    // Only pace once the receiver has started sending chunk_acks (prevents stalling
+    // on tiny files or legacy receivers that don't emit chunk_ack).
+    if (!hasReceivedAnyAckRef.current || dc.readyState !== 'open') {
+      return Promise.resolve();
+    }
+    const acked = ackedBytesRef.current.get(fileId) ?? 0;
+    const inFlight = Math.max(0, sentBytes - acked);
+    inFlightBytesRef.current = inFlight;
+    if (inFlight <= INITIAL_IN_FLIGHT_WINDOW_BYTES) {
+      return Promise.resolve();
+    }
+    const waitStart = performance.now();
+    return new Promise((resolve) => {
+      const wake = () => {
+        const curAcked = ackedBytesRef.current.get(fileId) ?? 0;
+        const curInFlight = Math.max(0, sentBytes - curAcked);
+        inFlightBytesRef.current = curInFlight;
+        if (dc.readyState !== 'open' || curInFlight <= INITIAL_IN_FLIGHT_WINDOW_BYTES / 2) {
+          backpressureWaitMsRef.current += performance.now() - waitStart;
+          ackWaitersRef.current.delete(wake);
+          resolve();
+        }
+      };
+      ackWaitersRef.current.add(wake);
+    });
+  };
 
   const waitForBufferDrain = (dc: RTCDataChannel): Promise<void> => {
     if (dc.bufferedAmount <= MAX_BUFFERED_AMOUNT || dc.readyState !== 'open') {
@@ -343,6 +384,7 @@ export function useSenderSession(
             return;
           }
 
+          await waitForInFlightWindow(dc, req.fileId, offset + batchPos);
           await waitForBufferDrain(dc);
 
           const chunkEnd = Math.min(batchPos + effectiveChunkSize, batchBytes.byteLength);
@@ -570,6 +612,8 @@ export function useSenderSession(
                 backpressureWaitMs: Math.round(backpressureWaitMsRef.current),
                 diskIoWaitMs: Math.round(diskIoWaitMsRef.current),
                 hashMs: Math.round(hashMsRef.current),
+                inFlightBytes: inFlightBytesRef.current,
+                inFlightWindowBytes: INITIAL_IN_FLIGHT_WINDOW_BYTES,
               },
             };
           });
@@ -593,10 +637,12 @@ export function useSenderSession(
           } else if (msg.type === 'file_cancel') {
             cancelledFilesRef.current.add(msg.fileId);
           } else if (msg.type === 'chunk_ack') {
+            hasReceivedAnyAckRef.current = true;
             const prevAck = ackedBytesRef.current.get(msg.fileId) ?? 0;
             const delta = Math.max(0, msg.ackedBytes - prevAck);
             ackedBytesRef.current.set(msg.fileId, Math.max(prevAck, msg.ackedBytes));
             ackedBytesSinceSampleRef.current += delta;
+            for (const wake of ackWaitersRef.current) wake();
           } else if (msg.type === 'file_ack') {
             setState((prev) => {
               const existing = prev.fileProgress[msg.fileId];

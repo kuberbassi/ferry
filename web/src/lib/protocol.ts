@@ -7,6 +7,9 @@ export const SAFE_IN_MEMORY_LIMIT_BYTES = 512 * 1024 * 1024; // 512 MB cap for B
 export const MAX_BUFFERED_AMOUNT = 8 * 1024 * 1024; // 8 MB ceiling to keep SCTP pipe saturated
 export const BUFFERED_LOW_THRESHOLD = 2 * 1024 * 1024; // 2 MB resume threshold
 export const ACK_INTERVAL_BYTES = 2 * 1024 * 1024; // 2 MB chunk acknowledgement & retention boundary
+export const MIN_IN_FLIGHT_WINDOW_BYTES = 4 * 1024 * 1024; // 4 MB floor for slow receivers
+export const INITIAL_IN_FLIGHT_WINDOW_BYTES = 16 * 1024 * 1024; // 16 MB initial ACK-paced window
+export const MAX_IN_FLIGHT_WINDOW_BYTES = 32 * 1024 * 1024; // 32 MB ceiling for fast links
 export const MAX_CONCURRENT_FILES = 1; // Sequential single-file avoids contention on large files
 export const FRAME_MAGIC = 0x46525931; // "FRY1"
 export const FRAME_HEADER_BYTES = 20;
@@ -43,6 +46,8 @@ export interface TransferDiagnostics {
   backpressureWaitMs: number;
   diskIoWaitMs: number;
   hashMs: number;
+  inFlightBytes?: number;
+  inFlightWindowBytes?: number;
 }
 
 export interface TransferFile {

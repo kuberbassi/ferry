@@ -61,6 +61,7 @@ interface IncomingFileWriter {
 }
 
 const OPFS_TEMP_DIR = 'ferry-downloads';
+const OPFS_STALE_AGE_MS = 24 * 60 * 60 * 1000; // Only reap temp files older than 24h
 
 async function openOpfsWriter(
   sessionId: string,
@@ -111,12 +112,27 @@ async function purgeStaleOpfsTempFiles(): Promise<void> {
     const dir = await root.getDirectoryHandle(OPFS_TEMP_DIR, { create: false });
     const iter = (dir as unknown as { keys?: () => AsyncIterable<string> }).keys;
     if (typeof iter !== 'function') return;
+    const cutoff = Date.now() - OPFS_STALE_AGE_MS;
     for await (const key of iter.call(dir)) {
-      await dir.removeEntry(key).catch(() => {});
+      // Only remove abandoned files whose embedded timestamp is older than 24h
+      // so active transfers running in another tab are never touched.
+      const match = key.match(/_(\d{13})\.part$/);
+      if (match) {
+        const createdMs = Number(match[1]);
+        if (Number.isFinite(createdMs) && createdMs < cutoff) {
+          await dir.removeEntry(key).catch(() => {});
+        }
+      }
     }
   } catch {
     // Directory does not exist yet or OPFS unsupported
   }
+}
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number };
+  return e.name === 'QuotaExceededError' || e.code === 22 || e.code === 1014;
 }
 
 export interface RecipientSessionState {
@@ -242,7 +258,33 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
     writer.writeBatchChunks = [];
     writer.writeBatchBytes = 0;
     const writeStart = performance.now();
-    await writer.writable.write(merged as unknown as BufferSource);
+    try {
+      await writer.writable.write(merged as unknown as BufferSource);
+    } catch (err) {
+      const msg = isQuotaError(err)
+        ? `Not enough storage space on this device to save "${writer.meta.name}".`
+        : `Failed writing "${writer.meta.name}" to storage.`;
+      await writer.writable.abort().catch(() => {});
+      await cleanupOpfsEntry(writer.opfsDir, writer.opfsName);
+      writersRef.current.delete(writer.fileId);
+      sendControl({ v: PROTOCOL_VERSION, type: 'file_cancel', fileId: writer.fileId });
+      setState((prev) => ({
+        ...prev,
+        lifecycle: 'waiting',
+        errorMessage: msg,
+        fileProgress: {
+          ...prev.fileProgress,
+          [writer.fileId]: {
+            fileId: writer.fileId,
+            bytesTransferred: writer.savedBytes,
+            totalBytes: writer.meta.size,
+            status: 'failed',
+            error: msg,
+          },
+        },
+      }));
+      throw err;
+    }
     diskIoWaitMsRef.current += performance.now() - writeStart;
     writer.savedBytes += batchLen;
     if (writer.savedBytes - writer.lastAckedBytes >= ACK_INTERVAL_BYTES) {
@@ -259,7 +301,19 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
   const finalizeFile = useCallback(
     async (fileId: string, expectedSha256: string, expectedTotal: number) => {
       const writer = writersRef.current.get(fileId);
-      if (!writer) return;
+      if (!writer) {
+        // Idempotent duplicate EOF handling: re-ACK already verified files cleanly
+        if (completedIdsRef.current.has(fileId)) {
+          sendControl({
+            v: PROTOCOL_VERSION,
+            type: 'file_ack',
+            fileId,
+            status: 'verified',
+            receivedBytes: expectedTotal,
+          });
+        }
+        return;
+      }
 
       if (writer.writable && writer.writeBatchBytes > 0) {
         await flushWriteBatch(writer);
