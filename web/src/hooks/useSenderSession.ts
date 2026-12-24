@@ -426,8 +426,19 @@ export function useSenderSession(
             return;
           }
 
-          await waitForInFlightWindow(dc, req.fileId, offset + batchPos, myGen);
-          await waitForBufferDrain(dc);
+          const curSentOffset = offset + batchPos;
+          const curAckedOffset = ackedBytesRef.current.get(req.fileId) ?? 0;
+          inFlightBytesRef.current = Math.max(0, curSentOffset - curAckedOffset);
+          if (
+            hasReceivedAnyAckRef.current &&
+            dc.readyState === 'open' &&
+            inFlightBytesRef.current > inFlightWindowRef.current
+          ) {
+            await waitForInFlightWindow(dc, req.fileId, curSentOffset, myGen);
+          }
+          if (dc.bufferedAmount > MAX_BUFFERED_AMOUNT && dc.readyState === 'open') {
+            await waitForBufferDrain(dc);
+          }
 
           const chunkEnd = Math.min(batchPos + effectiveChunkSize, batchBytes.byteLength);
           const chunk = batchBytes.subarray(batchPos, chunkEnd);
@@ -621,7 +632,19 @@ export function useSenderSession(
         backpressureWaitMsRef.current = 0;
         diskIoWaitMsRef.current = 0;
         hashMsRef.current = 0;
+        let diagTick = 0;
         stopStatsTimerRef.current = createBgInterval(() => {
+          diagTick += 1;
+          // Refresh live ICE RTT / candidate pair every 2 seconds (4 x 500ms)
+          if (diagTick % 4 === 0 && pcRef.current) {
+            detectRouteDiagnostics(pcRef.current).then((route) => {
+              setState((prev) => ({
+                ...prev,
+                connectionMode: route.mode,
+                diagnostics: { ...prev.diagnostics, route },
+              }));
+            });
+          }
           const now = performance.now();
           const dt = Math.max(0.1, (now - lastSampleTsRef.current) / 1000);
           const rawQueueBps = bytesSinceSampleRef.current / dt;

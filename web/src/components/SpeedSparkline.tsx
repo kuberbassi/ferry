@@ -173,6 +173,27 @@ export const SpeedSparkline: React.FC<SpeedSparklineProps> = ({
                   {diagnostics.diskIoWaitMs}ms / {diagnostics.hashMs}ms
                 </div>
               </div>
+              {diagnostics.chunkSizeBytes !== undefined && (
+                <div>
+                  <div className="text-slate-400">Chunk / Max SCTP</div>
+                  <div className="font-mono font-medium">
+                    {Math.round(diagnostics.chunkSizeBytes / 1024)} KB /{' '}
+                    {diagnostics.maxMessageSize ? `${Math.round(diagnostics.maxMessageSize / 1024)} KB` : '?'}
+                  </div>
+                </div>
+              )}
+              {diagnostics.inFlightWindowBytes !== undefined && (
+                <div>
+                  <div className="text-slate-400">In-flight / Window</div>
+                  <div className="font-mono font-medium">
+                    {formatBytes(diagnostics.inFlightBytes ?? 0)} / {formatBytes(diagnostics.inFlightWindowBytes)}
+                  </div>
+                </div>
+              )}
+              <div>
+                <div className="text-slate-400">Backpressure wait</div>
+                <div className="font-mono font-medium">{diagnostics.backpressureWaitMs} ms</div>
+              </div>
             </div>
           )}
         </div>
