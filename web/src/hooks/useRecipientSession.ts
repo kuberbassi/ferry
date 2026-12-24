@@ -137,6 +137,8 @@ function isQuotaError(err: unknown): boolean {
   return e.name === 'QuotaExceededError' || e.code === 22 || e.code === 1014;
 }
 
+export type PeerHealth = 'active' | 'buffering' | 'stalled';
+
 export interface RecipientSessionState {
   lifecycle: SessionLifecycle;
   sessionInfo: PublicSessionInfo | null;
@@ -146,6 +148,8 @@ export interface RecipientSessionState {
   connectionMode: ConnectionMode;
   fileProgress: Record<string, FileProgressState>;
   speedBps: number;
+  etaBps: number;
+  peerHealth: PeerHealth;
   speedHistory: number[];
   errorMessage: string | null;
   directoryMode: boolean;
@@ -162,6 +166,8 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
     connectionMode: 'unknown',
     fileProgress: {},
     speedBps: 0,
+    etaBps: 0,
+    peerHealth: 'active',
     speedHistory: [],
     errorMessage: null,
     directoryMode: false,
@@ -194,6 +200,8 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
   const lastProgressUiRef = useRef(0);
   const stopStatsTimerRef = useRef<(() => void) | null>(null);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const etaSamplesRef = useRef<{ ts: number; bytes: number }[]>([]);
+  const lastPeerActivityTsRef = useRef(0);
   const diskIoWaitMsRef = useRef(0);
   const hashMsRef = useRef(0);
   const hashWorkerRef = useRef<Worker | null>(null);
@@ -899,20 +907,45 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
           bytesSinceSampleRef.current = 0;
           diskIoWaitMsRef.current = 0;
           hashMsRef.current = 0;
+          etaSamplesRef.current = [];
+          lastPeerActivityTsRef.current = performance.now();
           stopStatsTimerRef.current = createBgInterval(() => {
             const now = performance.now();
             const dt = Math.max(0.1, (now - lastSampleTsRef.current) / 1000);
-            const rawBps = bytesSinceSampleRef.current / dt;
+            const sampleBytes = bytesSinceSampleRef.current;
+            const rawBps = sampleBytes / dt;
             const instantBps = Number.isFinite(rawBps) && rawBps >= 0 ? rawBps : 0;
             bytesSinceSampleRef.current = 0;
             lastSampleTsRef.current = now;
+
+            // Rolling 12-second window for steady ETA prediction
+            etaSamplesRef.current.push({ ts: now, bytes: sampleBytes });
+            const windowCutoff = now - 12_000;
+            while (etaSamplesRef.current.length > 1 && etaSamplesRef.current[0].ts < windowCutoff) {
+              etaSamplesRef.current.shift();
+            }
+            const etaSpanSec =
+              etaSamplesRef.current.length >= 2
+                ? Math.max(0.5, (now - etaSamplesRef.current[0].ts) / 1000)
+                : dt;
+            const etaTotalBytes = etaSamplesRef.current.reduce((s, e) => s + e.bytes, 0);
+            const rollingEtaBps = etaTotalBytes / etaSpanSec;
+
+            // Live peer presence / stall detection
+            const idleMs = lastPeerActivityTsRef.current > 0 ? now - lastPeerActivityTsRef.current : 0;
+            const peerHealth: PeerHealth =
+              idleMs > 10_000 ? 'stalled' : idleMs > 3_000 ? 'buffering' : 'active';
+
             setState((prev) => {
               const prevSafe = Number.isFinite(prev.speedBps) && prev.speedBps >= 0 ? prev.speedBps : 0;
               const smoothed = prevSafe > 0 ? prevSafe * 0.65 + instantBps * 0.35 : instantBps;
               const safeOut = Number.isFinite(smoothed) ? smoothed : 0;
+              const safeEtaBps = Number.isFinite(rollingEtaBps) && rollingEtaBps > 0 ? rollingEtaBps : safeOut;
               return {
                 ...prev,
                 speedBps: safeOut,
+                etaBps: safeEtaBps,
+                peerHealth: prev.lifecycle === 'transferring' ? peerHealth : 'active',
                 speedHistory: [...prev.speedHistory.slice(-29), safeOut],
                 diagnostics: {
                   ...prev.diagnostics,
@@ -928,6 +961,7 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
         // Serialize incoming async writes sequentially so chunks never reorder
         let chain = Promise.resolve();
         dc.onmessage = (msgEvent) => {
+          lastPeerActivityTsRef.current = performance.now();
           chain = chain.then(() => handleDataMessage(msgEvent.data)).catch(console.error);
         };
 

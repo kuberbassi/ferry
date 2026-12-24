@@ -748,6 +748,9 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
         <div ref={cardRef} className="w-full max-w-[460px] space-y-4">
           <SpeedSparkline
             speedBps={state.speedBps}
+            etaBps={state.etaBps}
+            peerHealth={state.peerHealth}
+            peerLabel="Recipient"
             history={state.speedHistory}
             transferredBytes={transferredBytes}
             totalBytes={requestedTotalBytes}

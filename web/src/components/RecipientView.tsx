@@ -230,6 +230,9 @@ export const RecipientView: React.FC<RecipientViewProps> = ({
           {(state.lifecycle === 'transferring' || state.lifecycle === 'completed') && (
             <SpeedSparkline
               speedBps={state.speedBps}
+              etaBps={state.etaBps}
+              peerHealth={state.peerHealth}
+              peerLabel="Sender"
               history={state.speedHistory}
               transferredBytes={transferredBytes}
               totalBytes={requestedTotalBytes}

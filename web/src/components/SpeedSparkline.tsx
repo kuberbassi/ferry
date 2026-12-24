@@ -4,6 +4,9 @@ import { formatBytes, formatEta, formatSpeed, TransferDiagnostics } from '../lib
 
 interface SpeedSparklineProps {
   speedBps: number;
+  etaBps?: number;
+  peerHealth?: 'active' | 'buffering' | 'stalled';
+  peerLabel?: string;
   history: number[];
   transferredBytes: number;
   totalBytes: number;
@@ -16,6 +19,9 @@ interface SpeedSparklineProps {
 
 export const SpeedSparkline: React.FC<SpeedSparklineProps> = ({
   speedBps,
+  etaBps,
+  peerHealth = 'active',
+  peerLabel = 'Peer',
   history,
   transferredBytes,
   totalBytes,
@@ -28,6 +34,7 @@ export const SpeedSparkline: React.FC<SpeedSparklineProps> = ({
   const [showDiag, setShowDiag] = useState(false);
 
   const safeSpeed = Number.isFinite(speedBps) && speedBps > 0 ? speedBps : 0;
+  const safeEtaSpeed = Number.isFinite(etaBps) && (etaBps ?? 0) > 0 ? (etaBps as number) : safeSpeed;
   const safeTransferred =
     Number.isFinite(transferredBytes) && transferredBytes > 0 ? transferredBytes : 0;
   const safeTotal = Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : 0;
@@ -49,7 +56,8 @@ export const SpeedSparkline: React.FC<SpeedSparklineProps> = ({
 
   const linePath = `M ${coords.join(' L ')}`;
   const areaPath = `${linePath} L ${width},${height} L 0,${height} Z`;
-  const etaStable = cleanHistory.length >= 4 && safeSpeed >= 1024;
+  const etaStable = cleanHistory.length >= 4 && safeEtaSpeed >= 1024;
+  const isActiveTransfer = remaining > 0 && label !== 'Transfer complete' && label !== 'Saved & verified';
 
   return (
     <div className="ferry-card animate-pop-in w-full min-w-0 overflow-hidden rounded-[28px] p-6 text-center">
@@ -61,6 +69,37 @@ export const SpeedSparkline: React.FC<SpeedSparklineProps> = ({
           </span>
         )}
       </div>
+
+      {isActiveTransfer && (
+        <div className="mt-2.5 flex justify-center">
+          <span
+            role="status"
+            aria-live="polite"
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+              peerHealth === 'stalled'
+                ? 'bg-rose-500/12 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                : peerHealth === 'buffering'
+                  ? 'bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                  : 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                peerHealth === 'stalled'
+                  ? 'animate-ping bg-rose-500'
+                  : peerHealth === 'buffering'
+                    ? 'animate-pulse bg-amber-500'
+                    : 'bg-emerald-500'
+              }`}
+            />
+            {peerHealth === 'stalled'
+              ? `${peerLabel} unresponsive - waiting...`
+              : peerHealth === 'buffering'
+                ? `Network buffering - ${peerLabel.toLowerCase()} still connected`
+                : `${peerLabel} online`}
+          </span>
+        </div>
+      )}
 
       {/* Big Bricolage Grotesque percentage anchor */}
       <div className="font-display tabular-nums mt-3 text-[58px] font-bold leading-none tracking-[-0.04em] text-slate-900 dark:text-white">
@@ -100,7 +139,7 @@ export const SpeedSparkline: React.FC<SpeedSparklineProps> = ({
         <div>
           <div className="text-[11px] font-medium text-slate-400">Remaining</div>
           <div className="tabular-nums mt-0.5 text-[15px] font-bold text-slate-900 dark:text-white">
-            {etaStable ? formatEta(remaining, safeSpeed) : 'Calculating…'}
+            {etaStable ? formatEta(remaining, safeEtaSpeed) : 'Calculating...'}
           </div>
         </div>
         <div>

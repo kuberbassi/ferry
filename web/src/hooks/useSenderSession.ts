@@ -41,6 +41,8 @@ const EMPTY_ROUTE: RouteDiagnostics = {
   roundTripTimeMs: null,
 };
 
+export type PeerHealth = 'active' | 'buffering' | 'stalled';
+
 export interface SenderSessionState {
   lifecycle: SessionLifecycle;
   sessionId: string | null;
@@ -54,6 +56,8 @@ export interface SenderSessionState {
   recipientConnected: boolean;
   fileProgress: Record<string, FileProgressState>;
   speedBps: number;
+  etaBps: number;
+  peerHealth: PeerHealth;
   speedHistory: number[];
   errorMessage: string | null;
   diagnostics: TransferDiagnostics;
@@ -78,6 +82,8 @@ export function useSenderSession(
     recipientConnected: false,
     fileProgress: {},
     speedBps: 0,
+    etaBps: 0,
+    peerHealth: 'active',
     speedHistory: [],
     errorMessage: null,
     diagnostics: {
@@ -119,6 +125,8 @@ export function useSenderSession(
   const inFlightWindowRef = useRef(INITIAL_IN_FLIGHT_WINDOW_BYTES);
   const negotiatedChunkSizeRef = useRef(CHUNK_SIZE);
   const lastAckTsRef = useRef(0);
+  const etaSamplesRef = useRef<{ ts: number; bytes: number }[]>([]);
+  const lastPeerActivityTsRef = useRef(0);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const activeStreamGenRef = useRef<Map<string, number>>(new Map());
   const backpressureWaitMsRef = useRef(0);
@@ -180,6 +188,8 @@ export function useSenderSession(
     inFlightBytesRef.current = 0;
     inFlightWindowRef.current = INITIAL_IN_FLIGHT_WINDOW_BYTES;
     lastAckTsRef.current = 0;
+    etaSamplesRef.current = [];
+    lastPeerActivityTsRef.current = 0;
     for (const wake of ackWaitersRef.current) wake();
     ackWaitersRef.current.clear();
   }, []);
@@ -632,6 +642,8 @@ export function useSenderSession(
         backpressureWaitMsRef.current = 0;
         diskIoWaitMsRef.current = 0;
         hashMsRef.current = 0;
+        etaSamplesRef.current = [];
+        lastPeerActivityTsRef.current = performance.now();
         let diagTick = 0;
         stopStatsTimerRef.current = createBgInterval(() => {
           diagTick += 1;
@@ -651,11 +663,31 @@ export function useSenderSession(
           const rawAckBps = ackedBytesSinceSampleRef.current / dt;
           const instantQueueBps = Number.isFinite(rawQueueBps) && rawQueueBps >= 0 ? rawQueueBps : 0;
           const instantAckBps = Number.isFinite(rawAckBps) && rawAckBps >= 0 ? rawAckBps : 0;
+          const ackSampleDelta = ackedBytesSinceSampleRef.current;
           bytesSinceSampleRef.current = 0;
           ackedBytesSinceSampleRef.current = 0;
           lastSampleTsRef.current = now;
           const bufferedAmount = dcRef.current?.bufferedAmount ?? 0;
           const maxMessageSize = pcRef.current?.sctp?.maxMessageSize ?? null;
+
+          // Rolling 12-second window for rock-steady ETA prediction
+          const etaSampleBytes = ackSampleDelta > 0 || hasReceivedAnyAckRef.current ? ackSampleDelta : rawQueueBps * dt;
+          etaSamplesRef.current.push({ ts: now, bytes: etaSampleBytes });
+          const windowCutoff = now - 12_000;
+          while (etaSamplesRef.current.length > 1 && etaSamplesRef.current[0].ts < windowCutoff) {
+            etaSamplesRef.current.shift();
+          }
+          const etaSpanSec =
+            etaSamplesRef.current.length >= 2
+              ? Math.max(0.5, (now - etaSamplesRef.current[0].ts) / 1000)
+              : dt;
+          const etaTotalBytes = etaSamplesRef.current.reduce((s, e) => s + e.bytes, 0);
+          const rollingEtaBps = etaTotalBytes / etaSpanSec;
+
+          // Live peer presence / stall state based on time since last message from recipient
+          const idleMs = lastPeerActivityTsRef.current > 0 ? now - lastPeerActivityTsRef.current : 0;
+          const peerHealth: PeerHealth =
+            idleMs > 10_000 ? 'stalled' : idleMs > 3_000 ? 'buffering' : 'active';
 
           // Adaptive 4-32 MB ACK-paced window tuning (AIMD)
           if (hasReceivedAnyAckRef.current) {
@@ -681,9 +713,12 @@ export function useSenderSession(
             // Drive visible speed from receiver-confirmed ACK throughput when flowing
             const displayBps = smoothedAck > 0 ? smoothedAck : smoothedQueue;
             const safeDisplay = Number.isFinite(displayBps) ? displayBps : 0;
+            const safeEtaBps = Number.isFinite(rollingEtaBps) && rollingEtaBps > 0 ? rollingEtaBps : safeDisplay;
             return {
               ...prev,
               speedBps: safeDisplay,
+              etaBps: safeEtaBps,
+              peerHealth: prev.lifecycle === 'transferring' ? peerHealth : 'active',
               speedHistory: [...prev.speedHistory.slice(-29), safeDisplay],
               diagnostics: {
                 ...prev.diagnostics,
@@ -705,6 +740,7 @@ export function useSenderSession(
 
       dc.onmessage = (event) => {
         if (typeof event.data !== 'string') return;
+        lastPeerActivityTsRef.current = performance.now();
         try {
           const msg = JSON.parse(event.data) as DataControlMessage;
           if (msg.type === 'request_files') {
