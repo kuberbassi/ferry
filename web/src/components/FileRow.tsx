@@ -7,6 +7,7 @@ import {
   FileImage,
   FileText,
   FileVideo,
+  Check,
   CheckCircle,
   WarningCircle,
   CircleNotch,
@@ -77,19 +78,31 @@ export const FileRow: React.FC<FileRowProps> = React.memo(({
     <div
       className={`group jiggle-soft-hover animate-pop-in rounded-[16px] px-3 py-2.5 transition-colors ${
         selected
-          ? 'bg-[#258bfa]/[0.09] dark:bg-[#36d7f4]/[0.12]'
+          ? 'bg-[#3b6ef5]/[0.08] dark:bg-[#4c7cf3]/[0.12]'
           : 'hover:bg-slate-900/[0.04] dark:hover:bg-white/[0.05]'
       }`}
     >
       <div className="flex min-w-0 items-center gap-3">
         {selectable && (
-          <input
-            type="checkbox"
-            checked={Boolean(selected)}
-            onChange={onToggleSelect}
-            aria-label={`Select ${file.name}`}
-            className="h-4 w-4 cursor-pointer rounded-md border-slate-300 accent-[#258bfa] dark:border-white/25 dark:accent-[#36d7f4]"
-          />
+          <label className="relative flex shrink-0 cursor-pointer items-center justify-center">
+            <input
+              type="checkbox"
+              checked={Boolean(selected)}
+              onChange={onToggleSelect}
+              aria-label={`Select ${file.name}`}
+              className="peer sr-only"
+            />
+            <span
+              aria-hidden="true"
+              className={`jiggle-tap flex h-[18px] w-[18px] items-center justify-center rounded-[6px] border transition-all duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-[#3b6ef5]/50 peer-focus-visible:ring-offset-1 dark:peer-focus-visible:ring-offset-[#121215] ${
+                selected
+                  ? 'border-[#3b6ef5] bg-[#3b6ef5] text-white shadow-[0_2px_8px_-2px_rgba(59,110,245,0.55)] dark:border-[#5584f7] dark:bg-[#4c7cf3]'
+                  : 'border-slate-300 bg-white hover:border-[#3b6ef5]/60 dark:border-zinc-600 dark:bg-[#1e1e22] dark:hover:border-[#6b95ff]/70'
+              }`}
+            >
+              {selected && <Check size={11} weight="bold" />}
+            </span>
+          </label>
         )}
 
         <div className={`jiggle-hover flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${color}`}>
@@ -102,7 +115,7 @@ export const FileRow: React.FC<FileRowProps> = React.memo(({
               {file.name}
             </span>
             {isNew && (
-              <span className="rounded-full bg-[#258bfa]/15 px-2 py-0.5 text-[10px] font-semibold text-[#1d6df2] dark:bg-[#36d7f4]/20 dark:text-[#36d7f4]">
+              <span className="rounded-full bg-[#3b6ef5]/15 px-2 py-0.5 text-[10px] font-semibold text-[#3b6ef5] dark:bg-[#4c7cf3]/20 dark:text-[#7da3ff]">
                 New
               </span>
             )}
@@ -133,7 +146,7 @@ export const FileRow: React.FC<FileRowProps> = React.memo(({
             </span>
           )}
           {progress?.status === 'transferring' && (
-            <span className="tabular-nums text-[12px] font-semibold text-[#1d6df2] dark:text-[#36d7f4]">
+            <span className="tabular-nums text-[12px] font-semibold text-[#3b6ef5] dark:text-[#7da3ff]">
               {pct}%
             </span>
           )}
