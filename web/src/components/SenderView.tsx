@@ -24,6 +24,7 @@ import {
 } from '@phosphor-icons/react';
 import {
   collectFromDataTransfer,
+  collectFromDirectoryHandle,
   collectFromFileList,
   LocalTransferItem,
   mergeLocalItems,
@@ -336,6 +337,31 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
     }
   };
 
+  const handleFolderPick = async () => {
+    if ('showDirectoryPicker' in window) {
+      try {
+        const picker = (
+          window as Window & {
+            showDirectoryPicker: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
+          }
+        ).showDirectoryPicker;
+        const dirHandle = await picker({ mode: 'read' });
+        const collected = await collectFromDirectoryHandle(dirHandle);
+        if (collected.length > 0) {
+          setItems((prev) => mergeLocalItems(prev, collected));
+          setHomeMode('send');
+          showAddedToast(collected);
+        }
+        return;
+      } catch (err) {
+        // User cancelled the OS folder picker - do nothing
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        // Otherwise fall back to the standard webkitdirectory input
+      }
+    }
+    folderInputRef.current?.click();
+  };
+
   const handleCopyLink = async () => {
     if (!state.shareUrl) return;
     await navigator.clipboard.writeText(state.shareUrl);
@@ -528,7 +554,7 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => folderInputRef.current?.click()}
+                        onClick={handleFolderPick}
                         className="ferry-pill jiggle-hover jiggle-tap inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-[14px] font-semibold text-slate-700 dark:text-zinc-100"
                       >
                         <FolderPlus size={17} weight="duotone" className="text-[#3b6ef5] dark:text-[#6b95ff]" />
@@ -562,7 +588,7 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => folderInputRef.current?.click()}
+                        onClick={handleFolderPick}
                         className="ferry-pill jiggle-tap inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-semibold text-slate-800 dark:text-zinc-100"
                       >
                         <FolderPlus size={14} weight="duotone" className="text-[#3b6ef5] dark:text-[#6b95ff]" />

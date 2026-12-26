@@ -108,6 +108,40 @@ export async function collectFromDataTransfer(
   return [];
 }
 
+async function readDirectoryHandleRecursively(
+  dirHandle: FileSystemDirectoryHandle,
+  prefix = ''
+): Promise<LocalTransferItem[]> {
+  const nextPrefix = prefix ? `${prefix}/${dirHandle.name}` : dirHandle.name;
+  const collected: LocalTransferItem[] = [];
+  const iter = (
+    dirHandle as unknown as {
+      values?: () => AsyncIterable<FileSystemFileHandle | FileSystemDirectoryHandle>;
+    }
+  ).values;
+  if (typeof iter !== 'function') return collected;
+
+  for await (const handle of iter.call(dirHandle)) {
+    if (handle.kind === 'file') {
+      const file = await (handle as FileSystemFileHandle).getFile();
+      collected.push(toLocalItem(file, `${nextPrefix}/${file.name}`));
+    } else if (handle.kind === 'directory') {
+      const nested = await readDirectoryHandleRecursively(
+        handle as FileSystemDirectoryHandle,
+        nextPrefix
+      );
+      collected.push(...nested);
+    }
+  }
+  return collected;
+}
+
+export async function collectFromDirectoryHandle(
+  dirHandle: FileSystemDirectoryHandle
+): Promise<LocalTransferItem[]> {
+  return readDirectoryHandleRecursively(dirHandle);
+}
+
 export function mergeLocalItems(
   existing: LocalTransferItem[],
   incoming: LocalTransferItem[]
