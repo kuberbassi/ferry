@@ -7,7 +7,7 @@ description = "Temporary peer-to-peer WebRTC signalling service for Ferry"
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
-rand = "0.9"
+rand = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.43", features = ["full"] }
