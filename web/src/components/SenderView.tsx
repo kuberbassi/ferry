@@ -895,26 +895,23 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession, backendSt
               {label ? `${label} · ` : ''}Open this link on the other device.
             </p>
 
-            {/* Official Themed QR with Ferry Logo in Center */}
-            <div className="jiggle-soft-hover mx-auto my-6 inline-flex overflow-hidden rounded-[24px] border border-slate-200/80 bg-white p-3.5 shadow-[0_8px_28px_-10px_rgba(37,99,235,0.22)]">
-              <div className="relative">
-                <div className="animate-scan-sweep pointer-events-none absolute inset-x-0 top-0 h-9 bg-gradient-to-b from-[#3b6ef5]/20 to-transparent" />
-                {state.shareUrl && (
-                  <QRCodeSVG
-                    value={state.shareUrl}
-                    size={180}
-                    level="H"
-                    bgColor="#ffffff"
-                    fgColor="#1e3a8a"
-                    imageSettings={{
-                      src: '/favicon.svg?v=6',
-                      height: 36,
-                      width: 42,
-                      excavate: true,
-                    }}
-                  />
-                )}
-              </div>
+            {/* Monochrome Integrated QR with Official Ferry Mark */}
+            <div className="jiggle-soft-hover mx-auto my-6 inline-flex items-center justify-center rounded-[24px] border border-slate-200/80 bg-white p-4 shadow-[0_8px_28px_-10px_rgba(30,58,138,0.2)]">
+              {state.shareUrl && (
+                <QRCodeSVG
+                  value={state.shareUrl}
+                  size={184}
+                  level="H"
+                  bgColor="#ffffff"
+                  fgColor="#1e3a8a"
+                  imageSettings={{
+                    src: '/ferry-qr-mark.svg',
+                    width: 36,
+                    height: 31,
+                    excavate: true,
+                  }}
+                />
+              )}
             </div>
 
             {/* Inline Copy Link Pill + Share */}
