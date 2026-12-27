@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ferry-shell-v8';
+const CACHE_NAME = 'ferry-shell-v9';
 const SHARE_MAX_AGE_MS = 10 * 60 * 1000;
 
 // In-memory handoff avoids copying multi-GB Files into IndexedDB (zero duplicate disk write).
@@ -142,12 +142,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never intercept signalling API, WebSocket, or non-GET requests
+  // Never intercept signalling API, health checks, WebSocket, or non-GET requests
   if (
     event.request.method !== 'GET' ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/ws') ||
-    url.pathname === '/health'
+    url.pathname === '/health' ||
+    url.pathname === '/healthz'
   ) {
     return;
   }

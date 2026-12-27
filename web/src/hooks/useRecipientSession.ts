@@ -156,7 +156,11 @@ export interface RecipientSessionState {
   diagnostics: TransferDiagnostics;
 }
 
-export function useRecipientSession(sessionId: string, recipientToken: string) {
+export function useRecipientSession(
+  sessionId: string,
+  recipientToken: string,
+  backendReady = true
+) {
   const [state, setState] = useState<RecipientSessionState>({
     lifecycle: 'connecting',
     sessionInfo: null,
@@ -1051,6 +1055,12 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
           }
         },
         () => {
+          // Keep an already-open WebRTC DataChannel transfer running even if the
+          // signalling server disconnects or sleeps mid-transfer.
+          const dcOpen = dcRef.current?.readyState === 'open';
+          if (dcOpen) {
+            return;
+          }
           setState((prev) => {
             if (prev.lifecycle === 'completed' || prev.lifecycle === 'failed') return prev;
             return {
@@ -1084,11 +1094,29 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
     }
   }, [abortAllWriters, handleDataMessage, recipientToken, sendControl, sessionId]);
 
+  const hasConnectedOnceRef = useRef(false);
+
   useEffect(() => {
     purgeExpiredResumeData();
     purgeStaleOpfsTempFiles();
+  }, []);
+
+  useEffect(() => {
+    // Wait until signalling is reachable before the initial join handshake.
+    // Once connected, never tear down an active WebRTC transfer if backendReady drops.
+    if (!backendReady && !hasConnectedOnceRef.current) {
+      return;
+    }
+    if (hasConnectedOnceRef.current) {
+      return;
+    }
+    hasConnectedOnceRef.current = true;
     connect();
+  }, [backendReady, connect]);
+
+  useEffect(() => {
     return () => {
+      hasConnectedOnceRef.current = false;
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
       }
@@ -1101,7 +1129,7 @@ export function useRecipientSession(sessionId: string, recipientToken: string) {
       hashWorkerRef.current?.terminate();
       hashWorkerRef.current = null;
     };
-  }, [connect]);
+  }, []);
 
   const requestFiles = useCallback(
     async (fileIds: string[], saveToFolder = false) => {

@@ -928,9 +928,17 @@ export function useSenderSession(
           }
         },
         () => {
+          // Never tear down an active or completed P2P DataChannel transfer just because
+          // the signalling server went offline or restarted.
+          const dcOpen = dcRef.current?.readyState === 'open';
+          if (dcOpen) {
+            return;
+          }
           cleanupPeer();
           setState((prev) => {
-            if (prev.lifecycle === 'ended' || prev.lifecycle === 'draft') return prev;
+            if (prev.lifecycle === 'ended' || prev.lifecycle === 'draft' || prev.lifecycle === 'completed') {
+              return prev;
+            }
             return {
               ...prev,
               lifecycle: 'ended',

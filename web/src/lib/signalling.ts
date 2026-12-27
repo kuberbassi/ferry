@@ -89,6 +89,54 @@ export type ServerSignal =
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, '') || '';
 
+export interface HealthzResponse {
+  status: string;
+}
+
+/**
+ * Lightweight signalling availability probe (GET /healthz).
+ * Never cached and bounded by an explicit AbortController timeout.
+ */
+export async function checkBackendHealth(
+  timeoutMs = 5000,
+  externalSignal?: AbortSignal
+): Promise<boolean> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      window.clearTimeout(timer);
+      return false;
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/healthz`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => null)) as HealthzResponse | null;
+    return data?.status === 'ok';
+  } catch {
+    if (timedOut || externalSignal?.aborted) return false;
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 export async function fetchClientConfig(): Promise<ClientConfigResponse> {
   const res = await fetch(`${API_BASE}/api/config`);
   if (!res.ok) {

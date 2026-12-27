@@ -13,6 +13,8 @@ import {
 } from '@phosphor-icons/react';
 import { formatBytes } from '../lib/protocol';
 import { useRecipientSession } from '../hooks/useRecipientSession';
+import { BackendStatusState } from '../hooks/useBackendStatus';
+import { ServerWakingCard } from './ServerWakingCard';
 import { FileRow } from './FileRow';
 import { SpeedSparkline } from './SpeedSparkline';
 import {
@@ -27,15 +29,17 @@ interface RecipientViewProps {
   sessionId: string;
   recipientToken: string;
   onExitToSender: () => void;
+  backendStatus: BackendStatusState;
 }
 
 export const RecipientView: React.FC<RecipientViewProps> = ({
   sessionId,
   recipientToken,
   onExitToSender,
+  backendStatus,
 }) => {
   const { state, requestFiles, cancelFile, cancelAll, reconnect } =
-    useRecipientSession(sessionId, recipientToken);
+    useRecipientSession(sessionId, recipientToken, backendStatus.isOnline);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const supportsDirectoryPicker = 'showDirectoryPicker' in window;
@@ -177,19 +181,27 @@ export const RecipientView: React.FC<RecipientViewProps> = ({
       </div>
 
       {state.lifecycle === 'connecting' && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="ferry-card animate-pop-in w-full rounded-[28px] px-6 py-12 text-center"
-        >
-          <CircleNotch size={34} className="mx-auto animate-spin text-[#3b6ef5] dark:text-[#6b95ff]" />
-          <h1 className="font-display mt-4 text-[26px] font-bold tracking-[-0.03em] text-slate-900 dark:text-white">
-            Connecting...
-          </h1>
-          <p className="mt-1 text-[14px] text-slate-500 dark:text-zinc-400">
-            Setting up encrypted peer-to-peer channel
-          </p>
-        </div>
+        !backendStatus.isOnline ? (
+          <ServerWakingCard
+            status={backendStatus.status}
+            elapsedSeconds={backendStatus.elapsedSeconds}
+            onRetry={backendStatus.retry}
+          />
+        ) : (
+          <div
+            role="status"
+            aria-live="polite"
+            className="ferry-card animate-pop-in w-full rounded-[28px] px-6 py-12 text-center"
+          >
+            <CircleNotch size={34} className="mx-auto animate-spin text-[#3b6ef5] dark:text-[#6b95ff]" />
+            <h1 className="font-display mt-4 text-[26px] font-bold tracking-[-0.03em] text-slate-900 dark:text-white">
+              Connecting...
+            </h1>
+            <p className="mt-1 text-[14px] text-slate-500 dark:text-zinc-400">
+              Setting up encrypted peer-to-peer channel
+            </p>
+          </div>
+        )
       )}
 
       {(state.lifecycle === 'failed' || state.lifecycle === 'ended') && (

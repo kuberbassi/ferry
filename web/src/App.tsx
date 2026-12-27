@@ -6,6 +6,7 @@ import { FerryLogo } from './components/FerryLogo';
 import { SenderView } from './components/SenderView';
 import { RecipientView } from './components/RecipientView';
 import { LegalPage } from './components/LegalPages';
+import { useBackendStatus } from './hooks/useBackendStatus';
 
 gsap.registerPlugin(useGSAP);
 
@@ -65,6 +66,7 @@ export const App: React.FC = () => {
   const navRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const backendStatus = useBackendStatus();
 
   // ColorOS-style silky scroll elasticity (damped vertical spring offset + subtle scaleY)
   useEffect(() => {
@@ -279,6 +281,7 @@ export const App: React.FC = () => {
             sessionId={route.sessionId}
             recipientToken={route.recipientToken}
             onExitToSender={navigateHome}
+            backendStatus={backendStatus}
           />
         ) : route.kind === 'legal' ? (
           <LegalPage
@@ -287,7 +290,7 @@ export const App: React.FC = () => {
             onSwitch={(page) => navigateLegal(page)}
           />
         ) : (
-          <SenderView onJoinSession={navigateJoin} />
+          <SenderView onJoinSession={navigateJoin} backendStatus={backendStatus} />
         )}
       </main>
 

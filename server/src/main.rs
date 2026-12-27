@@ -51,6 +51,11 @@ struct HealthResponse {
 }
 
 #[derive(Debug, Serialize)]
+struct HealthzResponse {
+    status: &'static str,
+}
+
+#[derive(Debug, Serialize)]
 struct ClientConfigResponse {
     ice_servers: Vec<IceServerConfig>,
     default_ttl_seconds: u64,
@@ -105,6 +110,7 @@ async fn main() {
 
     let mut app = Router::new()
         .route("/health", get(health_handler))
+        .route("/healthz", get(healthz_handler))
         .route("/api/config", get(config_handler))
         .route("/api/sessions", post(create_session_handler))
         .route("/api/sessions/resolve-code", post(resolve_code_handler))
@@ -170,6 +176,7 @@ fn build_cors_layer() -> CorsLayer {
 
     let default_origins = [
         "https://ferry.kuberbassi.com",
+        "https://kuberbassi.github.io",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:8787",
@@ -228,6 +235,10 @@ async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
     })
 }
 
+async fn healthz_handler() -> Json<HealthzResponse> {
+    Json(HealthzResponse { status: "ok" })
+}
+
 async fn config_handler(State(state): State<AppState>) -> Json<ClientConfigResponse> {
     let has_turn_relay = state
         .ice_servers
@@ -246,7 +257,8 @@ async fn security_headers_middleware(
     req: axum::extract::Request,
     next: Next,
 ) -> impl IntoResponse {
-    let is_api = req.uri().path().starts_with("/api/");
+    let path = req.uri().path();
+    let no_store = path.starts_with("/api/") || path == "/healthz" || path == "/health";
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
     headers.insert(
@@ -258,7 +270,7 @@ async fn security_headers_middleware(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    if is_api {
+    if no_store {
         headers.insert(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
@@ -753,6 +765,7 @@ mod tests {
             ice_servers: load_ice_servers_from_env(),
         };
         let app = Router::new()
+            .route("/healthz", get(healthz_handler))
             .route("/api/config", get(config_handler))
             .route("/api/sessions/{id}", get(get_session_handler))
             .layer(middleware::from_fn(security_headers_middleware))
@@ -764,6 +777,18 @@ mod tests {
         let server_handle = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
+
+        let healthz_res = send_raw_http(
+            addr,
+            "GET /healthz HTTP/1.1\r\nHost: localhost\r\nOrigin: https://kuberbassi.github.io\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let healthz_lower = healthz_res.to_ascii_lowercase();
+        assert!(healthz_lower.starts_with("http/1.1 200 ok"));
+        assert!(healthz_lower.contains("cache-control: no-store"));
+        assert!(healthz_lower.contains("x-content-type-options: nosniff"));
+        assert!(healthz_lower.contains("access-control-allow-origin: https://kuberbassi.github.io"));
+        assert!(healthz_lower.contains("\"status\":\"ok\""));
 
         let evil_res = send_raw_http(
             addr,

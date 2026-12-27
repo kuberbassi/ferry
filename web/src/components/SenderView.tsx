@@ -33,6 +33,9 @@ import { consumePendingSharedPayload } from '../lib/shareTarget';
 import { ExpiryPolicy, formatBytes } from '../lib/protocol';
 import { resolvePairingCode } from '../lib/signalling';
 import { useSenderSession } from '../hooks/useSenderSession';
+import { BackendStatusState } from '../hooks/useBackendStatus';
+import { BackendStatusBadge } from './BackendStatusBadge';
+import { ServerWakingCard } from './ServerWakingCard';
 import { FileRow } from './FileRow';
 import { SpeedSparkline } from './SpeedSparkline';
 import CodeSlots from './CodeSlots';
@@ -57,9 +60,10 @@ type HomeMode = 'send' | 'receive';
 
 interface SenderViewProps {
   onJoinSession?: (sessionId: string, recipientToken: string) => void;
+  backendStatus: BackendStatusState;
 }
 
-export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
+export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession, backendStatus }) => {
   const [homeMode, setHomeMode] = useState<HomeMode>('send');
   const [items, setItems] = useState<LocalTransferItem[]>([]);
   const [label, setLabel] = useState('');
@@ -389,7 +393,7 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
 
   const handleJoinByCode = async (codeToTry: string) => {
     const clean = codeToTry.replace(/\D/g, '').slice(0, 6);
-    if (clean.length !== 6 || joinLoading) return;
+    if (clean.length !== 6 || joinLoading || !backendStatus.isOnline) return;
     setJoinLoading(true);
     setJoinError(null);
     try {
@@ -444,6 +448,15 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
       />
 
       {!isSessionActive ? (
+        !backendStatus.isOnline ? (
+          <ServerWakingCard
+            status={backendStatus.status}
+            elapsedSeconds={backendStatus.elapsedSeconds}
+            onRetry={backendStatus.retry}
+            preservedFileCount={items.length}
+            preservedTotalBytes={totalSize}
+          />
+        ) : (
         /* =========================================================
            HOME: Single Clean Centered Card (Send | Receive)
            ========================================================= */
@@ -498,6 +511,15 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
                 <p className="mt-1.5 text-[14px] text-slate-500 dark:text-slate-400">
                   Peer-to-peer between browsers. Zero storage.
                 </p>
+
+                <div className="mt-3 flex justify-center">
+                  <BackendStatusBadge
+                    status={backendStatus.status}
+                    elapsedSeconds={backendStatus.elapsedSeconds}
+                    onRetry={backendStatus.retry}
+                    showHint
+                  />
+                </div>
 
                 {shareLoading && (
                   <div
@@ -680,17 +702,33 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
 
                     <button
                       type="button"
-                      disabled={state.lifecycle === 'creating'}
+                      disabled={state.lifecycle === 'creating' || !backendStatus.isOnline}
                       onClick={() => {
+                        if (!backendStatus.isOnline) return;
                         requestNotificationPermission();
                         startSession();
                       }}
-                      className="btn-primary jiggle-hover jiggle-tap mt-4 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full py-3 text-[15px] font-semibold disabled:opacity-60"
+                      className="btn-primary jiggle-hover jiggle-tap mt-4 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full py-3 text-[15px] font-semibold disabled:cursor-not-allowed disabled:opacity-55"
                     >
                       {state.lifecycle === 'creating' ? (
                         <>
                           <CircleNotch size={18} className="animate-spin" />
-                          Creating link…
+                          Creating link...
+                        </>
+                      ) : !backendStatus.isOnline ? (
+                        <>
+                          {backendStatus.status === 'unavailable' ? (
+                            'Server unavailable'
+                          ) : (
+                            <>
+                              <CircleNotch size={17} className="animate-spin" />
+                              {backendStatus.status === 'reconnecting'
+                                ? 'Reconnecting...'
+                                : backendStatus.status === 'waking'
+                                  ? 'Waiting for server...'
+                                  : 'Checking server...'}
+                            </>
+                          )}
                         </>
                       ) : (
                         <>
@@ -719,7 +757,16 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
                 Type or paste the 6-digit code from the sender.
               </p>
 
-              <div className="mt-6 flex justify-center">
+              <div className="mt-3 flex justify-center">
+                <BackendStatusBadge
+                  status={backendStatus.status}
+                  elapsedSeconds={backendStatus.elapsedSeconds}
+                  onRetry={backendStatus.retry}
+                  showHint
+                />
+              </div>
+
+              <div className="mt-5 flex justify-center">
                 <CodeSlots
                   length={6}
                   value={joinCode}
@@ -728,7 +775,9 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
                     if (joinError) setJoinError(null);
                     if (joinStatus === 'error') setJoinStatus('idle');
                   }}
-                  onComplete={handleJoinByCode}
+                  onComplete={(val) => {
+                    if (backendStatus.isOnline) handleJoinByCode(val);
+                  }}
                   status={joinStatus}
                   disabled={joinLoading}
                   autoFocus
@@ -748,15 +797,17 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
 
               <button
                 type="button"
-                disabled={joinCode.replace(/\D/g, '').length !== 6 || joinLoading}
+                disabled={joinCode.replace(/\D/g, '').length !== 6 || joinLoading || !backendStatus.isOnline}
                 onClick={() => handleJoinByCode(joinCode)}
-                className="btn-primary jiggle-hover jiggle-tap mt-6 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full py-3 text-[15px] font-semibold disabled:opacity-45"
+                className="btn-primary jiggle-hover jiggle-tap mt-6 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full py-3 text-[15px] font-semibold disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {joinLoading ? (
                   <>
                     <CircleNotch size={18} className="animate-spin" />
-                    Connecting…
+                    Connecting...
                   </>
+                ) : !backendStatus.isOnline ? (
+                  backendStatus.status === 'unavailable' ? 'Server unavailable' : 'Waiting for server...'
                 ) : (
                   <>
                     Join transfer
@@ -767,6 +818,7 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
             </div>
           )}
         </div>
+        )
       ) : state.lifecycle === 'transferring' || state.lifecycle === 'completed' ? (
         /* =========================================================
            TRANSFERRING / COMPLETED: Focused Single Card
@@ -929,6 +981,16 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession }) => {
                 ? 'Peer connected - ready to send'
                 : 'Waiting for the other device'}
             </div>
+
+            {!backendStatus.isOnline && !state.recipientConnected && (
+              <div className="mt-3 flex justify-center">
+                <BackendStatusBadge
+                  status={backendStatus.status}
+                  elapsedSeconds={backendStatus.elapsedSeconds}
+                  onRetry={backendStatus.retry}
+                />
+              </div>
+            )}
           </div>
 
           {/* Tinted Bottom Strip (Honest P2P lifecycle + files drawer) */}

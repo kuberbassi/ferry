@@ -313,6 +313,21 @@ a.frosted-pill:hover {
   background: linear-gradient(90deg, #36d7f4 0%, #3b6ef5 55%, #8b5cf6 100%);
 }
 
+@keyframes ferryIndeterminate {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.ferry-indeterminate-bar {
+  background: linear-gradient(90deg, #36d7f4 0%, #3b6ef5 55%, #a56af4 100%);
+  animation: ferryIndeterminate 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
 /* =========================================================
    CodeSlots Light & Graphite Dark Mode Fix (zero white boxes!)
    ========================================================= */
@@ -349,7 +364,8 @@ a.frosted-pill:hover {
   .animate-airdrop-ripple,
   .animate-scan-sweep,
   .animate-dash-flow,
-  .animate-pop-in {
+  .animate-pop-in,
+  .ferry-indeterminate-bar {
     animation: none !important;
     transition: none !important;
   }
