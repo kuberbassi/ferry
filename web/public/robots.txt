@@ -1,8 +1,5 @@
 User-agent: *
 Allow: /
-Disallow: /api/
-Disallow: /ws
-Disallow: /health
 Disallow: /share-target
 
 Sitemap: https://ferry.kuberbassi.com/sitemap.xml
