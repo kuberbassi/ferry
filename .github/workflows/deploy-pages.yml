@@ -33,8 +33,8 @@ jobs:
       - run: npm ci
       - run: npm run build
         env:
-          VITE_API_BASE: ${{ vars.VITE_API_BASE || secrets.VITE_API_BASE || 'https://ferry-p9gd.onrender.com' }}
-          VITE_WS_BASE: ${{ vars.VITE_WS_BASE || secrets.VITE_WS_BASE || 'wss://ferry-p9gd.onrender.com' }}
+          VITE_API_BASE: 'https://api.ferry.kuberbassi.com'
+          VITE_WS_BASE: 'wss://api.ferry.kuberbassi.com'
           VITE_BASE_PATH: ${{ vars.VITE_BASE_PATH || '/' }}
       - name: Copy SPA fallback for client routes
         run: cp dist/index.html dist/404.html
