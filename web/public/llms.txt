@@ -13,6 +13,6 @@ Ferry is an ephemeral, no-account web app and installable PWA for sending large 
 ## Core Pages
 
 - [Home](https://ferry.kuberbassi.com/): Select files or folders (or share into the installed Android or Windows PWA via the system Share menu), create a temporary session, and share via QR code, link, or 6-digit pairing code.
-- [Privacy Policy](https://ferry.kuberbassi.com/privacy): Explains zero server file storage, CSPRNG pairing codes with rate limiting, URL-fragment access keys, on-device IndexedDB resume/share handoff, local-only diagnostics, and transient TURN relays.
-- [Terms of Use](https://ferry.kuberbassi.com/terms): Explains sender availability requirements, large-file browser constraints (512 MB safe in-memory cap without direct disk streaming), and SHA-256 integrity verification.
+- [Privacy Policy](https://ferry.kuberbassi.com/privacy): Explains zero server file storage, CSPRNG pairing codes with rate limiting, URL-fragment access keys, on-device IndexedDB/OPFS storage and zero-copy Share Target handoff, local-only diagnostics, and transient TURN relays.
+- [Terms of Use](https://ferry.kuberbassi.com/terms): Explains sender availability requirements, large-file browser streaming (direct-to-folder and OPFS streaming fallback, with a 512 MB safe in-memory cap if neither is available), and SHA-256 integrity verification.
 - [Full Documentation](https://ferry.kuberbassi.com/llms-full.txt): Complete technical and architectural reference.

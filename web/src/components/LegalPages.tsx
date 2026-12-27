@@ -107,17 +107,20 @@ export const LegalPage: React.FC<LegalPageProps> = ({ page, onBack, onSwitch }) 
                 4. On-Device Browser Storage
               </h2>
               <p>
-                Ferry uses local browser storage (<code>IndexedDB</code> and theme preference in{' '}
-                <code>localStorage</code>) strictly on your own device - never sent to any server:
+                Ferry uses local browser storage (<code>IndexedDB</code>, Origin Private File
+                System / <code>OPFS</code>, and theme preference in <code>localStorage</code>)
+                strictly on your own device - never sent to any server:
               </p>
               <ul className="list-disc space-y-1 pl-5">
                 <li>
-                  Temporary resume blocks on the recipient&apos;s device so interrupted transfers
-                  can recover cleanly (cleared on completion or expiry).
+                  Temporary resume blocks (<code>IndexedDB</code>) and temporary streaming files
+                  (<code>OPFS</code>) on the recipient&apos;s device so large and interrupted
+                  transfers finish safely (removed on completion, cancellation, or after 24 hours).
                 </li>
                 <li>
-                  Temporary handoff of files shared into the installed Ferry app via the OS Share
-                  menu (cleared once queued in the sender view).
+                  Files shared into the installed Ferry app via the OS Share menu are handed off in
+                  memory through the service worker directly to the sender view without copying them
+                  to a server or <code>IndexedDB</code>.
                 </li>
               </ul>
             </section>
@@ -168,10 +171,11 @@ export const LegalPage: React.FC<LegalPageProps> = ({ page, onBack, onSwitch }) 
               </h2>
               <p>
                 Ferry streams files in bounded chunks with batched disk writes when the recipient
-                uses &ldquo;Save directly to folder&rdquo; in a supported browser. When direct disk
-                streaming is unavailable, files larger than 512 MB are blocked early to prevent
-                browser memory crashes. Actual speed depends on both devices, disk speed, and the
-                network route.
+                uses &ldquo;Save directly to folder&rdquo; in a supported browser, and falls back
+                to Origin Private File System (<code>OPFS</code>) disk streaming for large files on
+                browsers without the folder picker. Only when neither disk streaming option is
+                available are files larger than 512 MB blocked early to prevent browser memory
+                crashes. Actual speed depends on both devices, disk speed, and the network route.
               </p>
             </section>
 

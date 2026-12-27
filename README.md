@@ -29,8 +29,9 @@ sequenceDiagram
 
 ### Architecture & Pairing
 
-- **Signalling vs. data path:** The Rust/Axum service stores ephemeral session metadata in memory only, enforces bounded outgoing WebSocket queues (`MAX_OUTGOING_SIGNAL_QUEUE = 128`), a strict **1 active recipient per session** policy (`MAX_RECIPIENTS_PER_SESSION = 1`), and configurable trusted-proxy IP extraction (`TRUST_PROXY`). All file bytes travel over the DTLS-protected WebRTC `RTCDataChannel`.
-- **Three pairing methods, one session:** Share via themed QR code (with embedded Ferry logo), copyable URL link (access key kept in the `#t=...` fragment), or a CSPRNG-generated 6-digit pairing code (`POST /api/sessions/resolve-code`). Pairing codes are never logged, expire with the session, and enforce per-IP rate limiting (6 failures per 2 minutes) with progressive lockouts (30s to 300s).
+- **Signalling vs. data path:** The Rust/Axum service stores ephemeral session metadata in memory only, exposes lightweight `GET /health` and `GET /healthz` (`Cache-Control: no-store`) readiness endpoints, enforces bounded outgoing WebSocket queues (`MAX_OUTGOING_SIGNAL_QUEUE = 128`), a strict **1 active recipient per session** policy (`MAX_RECIPIENTS_PER_SESSION = 1`), and configurable trusted-proxy IP extraction (`TRUST_PROXY`). All file bytes travel over the DTLS-protected WebRTC `RTCDataChannel`, and losing the signalling socket never tears down an already-open data channel.
+- **Cold-start availability UX:** On load, `useBackendStatus` probes `GET /healthz` (`checking`, `waking`, `online`, `reconnecting`, `unavailable`) with a fast 3.5 s initial timeout and bounded retries (~75 s window). While a sleeping host starts up, Ferry displays a themed `ServerWakingCard` with an indeterminate beam (no fake percentages) and keeps queued files intact.
+- **Three pairing methods, one session:** Share via monochrome `#1e3a8a` QR code with an integrated tightly-cropped Ferry mark (`web/public/ferry-qr-mark.svg`, `level="H"`, `excavate: true`), copyable URL link (access key kept in the `#t=...` fragment), or a CSPRNG-generated 6-digit pairing code (`POST /api/sessions/resolve-code`). Pairing codes are never logged, expire with the session, and enforce per-IP rate limiting (6 failures per 2 minutes) with progressive lockouts (30s to 300s).
 - **Sender availability:** Because Ferry never stores files on a server, the sender's browser tab must remain open and online until transfer and verification complete.
 
 ### Transfer Engine
@@ -41,11 +42,11 @@ sequenceDiagram
 - **DataChannel backpressure + AIMD ACK flow control:** Uses an 8 MB `MAX_BUFFERED_AMOUNT` ceiling (2 MB `BUFFERED_LOW_THRESHOLD`) paired with an event-driven receiver-ACK in-flight window starting at `16 MB`, scaling between `4 MB` and `32 MB` (`IN_FLIGHT_WINDOW_STEP_BYTES = 2 MB` growth on healthy ACKs, x0.75 shrink on stalls >2.5 s).
 - **Cancellation & timeout safety:** ACK waiters wake immediately on cancel, stream supersede, disconnect, or `ACK_WAIT_TIMEOUT_MS` (15 s) so a silent peer never deadlocks the sender.
 - **Sequential single-file streaming:** Processes one file at a time (`MAX_CONCURRENT_FILES = 1`) to avoid contention on multi-GB transfers.
-- **Incremental integrity & diagnostics:** Both peers compute incremental SHA-256 checksums via `@noble/hashes/sha2.js`. Visible speed reflects receiver-confirmed `chunk_ack` throughput when flowing, with an expandable local **Transfer diagnostics** panel (ICE route, candidate types, RTT, sender enqueue vs. receiver ACK rate, DC buffered bytes, in-flight window, negotiated chunk size, and I/O / hash wait times).
+- **Offloaded integrity & live diagnostics:** Both peers compute incremental SHA-256 checksums via `@noble/hashes/sha2.js`, with the receiver running SHA-256 inside a dedicated Web Worker (`web/src/workers/sha256.worker.ts`) fed 2 MB transferable batches from a pre-allocated staging buffer to avoid per-chunk copies. Visible speed reflects receiver-confirmed `chunk_ack` throughput, ETA uses a rolling 12 s window, and both views show live peer presence/buffering state alongside an expandable local **Transfer diagnostics** panel (ICE route, candidate types, RTT, sender enqueue vs. receiver ACK rate, DC buffered bytes, in-flight window, negotiated chunk size, and I/O / hash wait times).
 
 ### Storage & Recovery
 
-- **Direct-to-folder writes (desktop Chromium):** Streams incoming files directly to disk via the File System Access API (`showDirectoryPicker`), flushed in contiguous 2 MB batches (`WRITE_BATCH_BYTES`).
+- **Direct-to-folder selection & writes (desktop Chromium):** Folder selection prefers `showDirectoryPicker({ mode: 'read' })` (falling back to `webkitdirectory`) to avoid browser upload warning prompts. On the receiver side, incoming files stream directly to disk via the File System Access API, flushed in contiguous 2 MB batches (`WRITE_BATCH_BYTES`).
 - **OPFS streaming fallback (mobile & non-picker browsers):** For files over 64 MB without a selected folder, streams directly to the browser's Origin Private File System (`ferry-downloads/*.part`) in 2 MB batches. Once verified, Ferry triggers the download from the disk-backed `File` object and deletes the temp file.
 - **Safe in-memory limit:** If neither direct folder writing nor OPFS is available, files over 512 MB (`SAFE_IN_MEMORY_LIMIT_BYTES`) are rejected early with a clear message instead of exhausting RAM.
 - **IndexedDB resume persistence:** On supported non-streaming paths, temporary blocks and acknowledged offsets are persisted locally in `IndexedDB`. `saveResumeBlock` returns a boolean and `chunk_ack` is only sent after transaction completion succeeds (`tx.onabort` and `tx.onerror` handled).
@@ -70,7 +71,7 @@ Measured with **256 MB synthetic workloads** in Node.js (CPU and memory micro-be
 
 ### Installed Sharing (PWA)
 
-Install Ferry via Chrome on Android or Microsoft Edge on Windows to appear in the native OS Share menu (`share_target` in `manifest.webmanifest`, handled by `sw.js` cache `ferry-shell-v8`). `POST /share-target` redirects immediately to `/?shared=pending` so the app opens without blocking, parses `formData()` in `event.waitUntil()`, and hands the `File` references straight to the window via `postMessage` without copying bytes into IndexedDB.
+Install Ferry via Chrome on Android or Microsoft Edge on Windows to appear in the native OS Share menu (`share_target` in `manifest.webmanifest`, handled by `sw.js` cache `ferry-shell-v9`, which also excludes `/healthz` from caching). `POST /share-target` redirects immediately to `/?shared=pending` so the app opens without blocking, parses `formData()` in `event.waitUntil()`, and hands the `File` references straight to the window via `postMessage` without copying bytes into IndexedDB.
 
 ### Stack
 
@@ -121,11 +122,15 @@ GitHub Actions (`.github/workflows/ci.yml`) runs Rust tests/release build and fr
 | `TURN_URL` | Optional TURN server URL(s), comma-separated (e.g. `turns:...,turn:...`) |
 | `TURN_USERNAME` | Optional TURN username |
 | `TURN_CREDENTIAL` | Optional TURN credential |
-| `VITE_API_BASE` | Optional frontend override for signalling API origin (when split across domains) |
-| `VITE_WS_BASE` | Optional frontend override for WebSocket origin (when split across domains) |
+| `VITE_API_BASE` | Optional frontend override for signalling API origin (when split across domains, e.g. `https://api.ferry.kuberbassi.com`) |
+| `VITE_WS_BASE` | Optional frontend override for WebSocket origin (when split across domains, e.g. `wss://api.ferry.kuberbassi.com`) |
+| `VITE_BASE_PATH` | Optional Vite base path for static hosting (default `/`) |
 
 ### Deploy
 
-Single-container build via `Dockerfile` (serves frontend + `/api` + `/ws` on `PORT=8787`), or host `web/dist` on Cloudflare Pages alongside the containerized Rust signalling server.
+- **Production topology (split hosting):**
+  - **Frontend:** Built and deployed automatically to **GitHub Pages** (`https://ferry.kuberbassi.com` via `web/public/CNAME` and `.github/workflows/deploy-pages.yml`) with `VITE_API_BASE=https://api.ferry.kuberbassi.com` and `VITE_WS_BASE=wss://api.ferry.kuberbassi.com`, plus a `404.html` SPA fallback.
+  - **Signalling server:** Containerized Rust/Axum service (e.g. Render at `https://api.ferry.kuberbassi.com`) handling `/healthz`, `/api/*`, and `/ws` only. Configure `ALLOWED_ORIGINS` (comma-separated, e.g. `https://ferry.kuberbassi.com,https://kuberbassi.github.io`) and `TRUST_PROXY=true` when behind a reverse proxy.
+- **Single-container option:** Build via `Dockerfile` to serve `web/dist`, `/api`, `/healthz`, and `/ws` together on `PORT=8787`.
 
 Copyright © 2026 Kuber Bassi. Original project source code is licensed under the [GNU Affero General Public License v3.0 only](LICENSE). Third-party components and assets retain their own licenses and notices.
