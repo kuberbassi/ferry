@@ -118,9 +118,9 @@ export const LegalPage: React.FC<LegalPageProps> = ({ page, onBack, onSwitch }) 
                   transfers finish safely (removed on completion, cancellation, or after 24 hours).
                 </li>
                 <li>
-                  Files shared into the installed Ferry app via the OS Share menu are handed off in
-                  memory through the service worker directly to the sender view without copying them
-                  to a server or <code>IndexedDB</code>.
+                  Temporary handoff of files shared into the installed Ferry app via the OS Share
+                  menu (up to 512 MB, stored briefly in <code>IndexedDB</code> and deleted as soon
+                  as the sender view loads them).
                 </li>
               </ul>
             </section>

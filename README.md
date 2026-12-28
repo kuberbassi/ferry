@@ -9,28 +9,46 @@
 
 ---
 
-Ferry transfers files and folders **strictly peer-to-peer** between browsers over encrypted WebRTC data channels. A lightweight Rust/Axum signalling service coordinates session creation, 6-digit pairing code lookup, and SDP/ICE negotiation; it never receives, caches, hosts, or stores file payloads. Depending on the network, WebRTC connects peers directly or uses an optional configured TURN relay to forward encrypted packets transiently.
+Ferry transfers files and folders **strictly peer-to-peer** between browsers over encrypted WebRTC data channels. A lightweight Rust/Axum signalling service coordinates session creation, 6-digit pairing code lookup, and SDP/ICE negotiation; it never receives, caches, hosts, or stores file payloads. Connections attempt **STUN-only direct P2P first (4 s)** and only fall back to an optional configured TURN relay if direct connectivity fails.
 
 ```mermaid
 sequenceDiagram
     participant S as Sender browser
     participant API as Rust/Axum signalling
     participant R as Recipient browser
+    S->>API: GET /healthz (cold-start wake-up check)
     S->>API: Create session (tokens + CSPRNG 6-digit code)
     S->>R: Share QR, link (#t= fragment), or 6-digit code
     R->>API: Resolve code (if used) and join session
-    S->>API: Send offer and ICE candidates
+    S->>API: Offer + STUN-only ICE candidates (Phase 1)
     API->>R: Forward signalling messages
-    R->>API: Send answer and ICE candidates
+    R->>API: Answer + STUN-only ICE candidates
     API->>S: Forward signalling messages
-    S->>R: WebRTC DataChannel (direct or TURN-relayed)
-    R-->>S: Receiver chunk_ack, SHA-256 verification and completion
+    alt Direct fails or times out after 4 s
+        S->>API: ICE restart offer (STUN + TURN enabled)
+        API->>R: Forward restart offer
+        R->>API: Restart answer (STUN + TURN enabled)
+        API->>S: Forward restart answer
+    end
+    S->>R: WebRTC DataChannel (FRY1 64-bit frames, direct or TURN-relayed)
+    R-->>S: Receiver chunk_ack, SHA-256 verification, and completion
+```
+
+```mermaid
+flowchart LR
+    A["File Read (2 x 4 MB double buffer)"] --> B["FRY1 Codec (128 KB SCTP target)"]
+    B --> C["DataChannel (8 MB ceiling | 4-32 MB AIMD ACK window)"]
+    C --> D["Receiver Staging Buffer (2 MB)"]
+    D --> E["SHA-256 Web Worker (transferable)"]
+    D --> F["Batched Disk Write (2 MB | Folder or OPFS)"]
+    F --> G["chunk_ack + final verification"]
 ```
 
 ### Architecture & Pairing
 
 - **Signalling vs. data path:** The Rust/Axum service stores ephemeral session metadata in memory only, exposes lightweight `GET /health` and `GET /healthz` (`Cache-Control: no-store`) readiness endpoints, enforces bounded outgoing WebSocket queues (`MAX_OUTGOING_SIGNAL_QUEUE = 128`), a strict **1 active recipient per session** policy (`MAX_RECIPIENTS_PER_SESSION = 1`), and configurable trusted-proxy IP extraction (`TRUST_PROXY`). All file bytes travel over the DTLS-protected WebRTC `RTCDataChannel`, and losing the signalling socket never tears down an already-open data channel.
-- **Cold-start availability UX:** On load, `useBackendStatus` probes `GET /healthz` (`checking`, `waking`, `online`, `reconnecting`, `unavailable`) with a fast 3.5 s initial timeout and bounded retries (~75 s window). While a sleeping host starts up, Ferry displays a themed `ServerWakingCard` with an indeterminate beam (no fake percentages) and keeps queued files intact.
+- **STUN-first, TURN-fallback ICE:** Both peers create their `RTCPeerConnection` with **STUN-only** ICE servers initially so TURN is never allocated or nominated early. The sender starts a 4 s timer (`STUN_ONLY_TIMEOUT_MS`) once the answer arrives (or ICE enters `checking`). Direct paths cancel the timer immediately (`0` TURN bytes); only if direct fails or times out does the sender upgrade via `pc.setConfiguration(...)` and trigger an ICE restart with TURN enabled.
+- **Cold-start availability UX:** On load, `useBackendStatus` probes `GET /healthz` (`checking`, `waking`, `online`, `reconnecting`, `unavailable`) with a fast 3.5 s initial timeout and bounded retries (~75 s window). While a sleeping host starts up (typically 15-30 s on free hosting), Ferry displays a themed `ServerWakingCard` with an indeterminate beam (no fake percentages) and keeps queued files intact.
 - **Three pairing methods, one session:** Share via monochrome `#1e3a8a` QR code with an integrated tightly-cropped Ferry mark (`web/public/ferry-qr-mark.svg`, `level="H"`, `excavate: true`), copyable URL link (access key kept in the `#t=...` fragment), or a CSPRNG-generated 6-digit pairing code (`POST /api/sessions/resolve-code`). Pairing codes are never logged, expire with the session, and enforce per-IP rate limiting (6 failures per 2 minutes) with progressive lockouts (30s to 300s).
 - **Sender availability:** Because Ferry never stores files on a server, the sender's browser tab must remain open and online until transfer and verification complete.
 
@@ -71,7 +89,7 @@ Measured with **256 MB synthetic workloads** in Node.js (CPU and memory micro-be
 
 ### Installed Sharing (PWA)
 
-Install Ferry via Chrome on Android or Microsoft Edge on Windows to appear in the native OS Share menu (`share_target` in `manifest.webmanifest`, handled by `sw.js` cache `ferry-shell-v9`, which also excludes `/healthz` from caching). `POST /share-target` redirects immediately to `/?shared=pending` so the app opens without blocking, parses `formData()` in `event.waitUntil()`, and hands the `File` references straight to the window via `postMessage` without copying bytes into IndexedDB.
+Install Ferry via Chrome on Android or Microsoft Edge on Windows to appear in the native OS Share menu (`share_target` in `manifest.webmanifest`, handled by `sw.js` cache `ferry-shell-v11`, which also excludes `/healthz` from caching). `POST /share-target` awaits `event.request.formData()` and saves files (up to `512 MB`) to IndexedDB (`ferry-share-target`) inside `event.respondWith()` before redirecting to `/?shared=1`, so shared files survive both fast opens and sleeping-server wake-ups without Chromium aborting the POST body. Files over `512 MB` redirect immediately (`?share_error=too_large`) with a prompt to pick directly from disk via **Choose files**. Parse (`12 s`) and IndexedDB (`8 s`) timeouts ensure the share flow never hangs.
 
 ### Stack
 
@@ -99,7 +117,7 @@ cd web && npm install && npm run dev
 # Signalling unit tests (pairing codes, lockout, single-recipient limit, headers)
 cd server && cargo test
 
-# Frontend unit tests (binary framing, 40 GB+ offsets, path sanitization, formatting)
+# Frontend unit tests (binary framing, 40 GB+ offsets, path sanitization, formatting, ICE helpers)
 cd web && npm test
 
 # Codec micro-benchmark
