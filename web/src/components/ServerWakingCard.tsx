@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowsClockwise, CloudSlash, File } from '@phosphor-icons/react';
+import { ArrowsClockwise, CircleNotch, CloudSlash, File } from '@phosphor-icons/react';
 import { BackendAvailability } from '../hooks/useBackendStatus';
 import { FerryMark } from './FerryLogo';
 import { BackendStatusBadge } from './BackendStatusBadge';
@@ -11,6 +11,7 @@ interface ServerWakingCardProps {
   onRetry: () => void;
   preservedFileCount?: number;
   preservedTotalBytes?: number;
+  shareLoading?: boolean;
 }
 
 export const ServerWakingCard: React.FC<ServerWakingCardProps> = ({
@@ -19,6 +20,7 @@ export const ServerWakingCard: React.FC<ServerWakingCardProps> = ({
   onRetry,
   preservedFileCount = 0,
   preservedTotalBytes = 0,
+  shareLoading = false,
 }) => {
   const isUnavailable = status === 'unavailable';
 
@@ -96,7 +98,7 @@ export const ServerWakingCard: React.FC<ServerWakingCardProps> = ({
           />
         </div>
 
-        {preservedFileCount > 0 && (
+        {preservedFileCount > 0 ? (
           <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-[12px] font-medium text-slate-700 dark:bg-[#232327] dark:text-zinc-200">
             <File size={13} weight="duotone" className="text-[#3b6ef5] dark:text-[#6b95ff]" />
             <span className="tabular-nums">
@@ -104,7 +106,12 @@ export const ServerWakingCard: React.FC<ServerWakingCardProps> = ({
               {formatBytes(preservedTotalBytes)})
             </span>
           </div>
-        )}
+        ) : shareLoading ? (
+          <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[#eef2ff] px-3 py-1 text-[12px] font-medium text-[#3b6ef5] dark:bg-[#232327] dark:text-[#6b95ff]">
+            <CircleNotch size={13} className="animate-spin shrink-0" />
+            <span>Receiving shared file...</span>
+          </div>
+        ) : null}
 
         {isUnavailable && (
           <button
