@@ -35,7 +35,7 @@ export const ServerWakingCard: React.FC<ServerWakingCardProps> = ({
     status === 'checking'
       ? 'Checking the signalling server before opening transfers.'
       : status === 'waking'
-        ? 'The signalling server is starting up. This usually takes 30-50 seconds on free hosting.'
+        ? 'The signalling server is starting up. This usually takes 15-30 seconds on free hosting.'
         : status === 'reconnecting'
           ? 'Lost contact with signalling. Retrying automatically in the background.'
           : 'Could not reach the signalling server right now. Check your connection and try again.';

@@ -75,7 +75,7 @@ export const BackendStatusBadge: React.FC<BackendStatusBadgeProps> = ({
 
       {showHint && status === 'waking' && (
         <p className="max-w-[340px] text-center text-[11.5px] leading-snug text-slate-500 dark:text-zinc-400">
-          Free-tier signalling takes ~30-50 s to wake. Select your files anytime; they stay ready.
+          Free-tier signalling takes ~15-30 s to wake. Select your files anytime; they stay ready.
         </p>
       )}
       {showHint && status === 'unavailable' && (
