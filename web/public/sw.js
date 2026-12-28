@@ -1,16 +1,13 @@
-const CACHE_NAME = 'ferry-shell-v10';
-const SHARE_MAX_AGE_MS = 10 * 60 * 1000;
+const CACHE_NAME = 'ferry-shell-v11';
 const SHARE_DB_NAME = 'ferry-share-target';
 const SHARE_STORE_NAME = 'pending';
-const SHARE_IDB_MAX_BYTES = 512 * 1024 * 1024; // Persist up to 512 MB in IDB to survive SW restarts
-
-// In-memory handoff avoids copying multi-GB Files into IndexedDB (zero duplicate disk write).
-// Files <= 512 MB are also backed up to IndexedDB so they survive SW restarts while a sleeping
-// signalling backend wakes up.
-let pendingShare = null;
-let shareInFlight = false;
-let shareError = null;
-let shareClaimed = false;
+// Safe ceiling for OS Share Sheet -> Service Worker -> IndexedDB handoff.
+// Larger files (e.g. 4 GB+) can hang/OOM Chrome/Edge while parsing multipart POST bodies
+// inside a service worker; redirect immediately so the user can pick them directly from disk.
+const MAX_SHARE_TARGET_BYTES = 512 * 1024 * 1024;
+const MAX_SHARE_CONTENT_LENGTH_BYTES = MAX_SHARE_TARGET_BYTES + 1024 * 1024;
+const SHARE_PARSE_TIMEOUT_MS = 12_000;
+const SHARE_IDB_TIMEOUT_MS = 8_000;
 
 function openShareDb() {
   return new Promise((resolve, reject) => {
@@ -30,52 +27,32 @@ function openShareDb() {
   });
 }
 
-async function persistShareToIdb(payload) {
-  try {
-    const db = await openShareDb();
-    await new Promise((resolve) => {
-      const tx = db.transaction(SHARE_STORE_NAME, 'readwrite');
-      tx.objectStore(SHARE_STORE_NAME).put(payload, 'latest');
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve();
-      };
-      tx.onabort = () => {
-        db.close();
-        resolve();
-      };
-    });
-  } catch {
-    // Non-fatal: in-memory handoff still works while SW stays alive
-  }
+async function savePendingShare(payload) {
+  const db = await openShareDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SHARE_STORE_NAME, 'readwrite');
+    tx.objectStore(SHARE_STORE_NAME).put(payload, 'latest');
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error);
+    };
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error || new Error('IndexedDB transaction aborted'));
+    };
+  });
 }
 
-async function clearShareFromIdb() {
-  try {
-    const db = await openShareDb();
-    await new Promise((resolve) => {
-      const tx = db.transaction(SHARE_STORE_NAME, 'readwrite');
-      tx.objectStore(SHARE_STORE_NAME).delete('latest');
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve();
-      };
-      tx.onabort = () => {
-        db.close();
-        resolve();
-      };
-    });
-  } catch {
-    // Non-fatal
-  }
+function withTimeout(promise, ms, label = 'share_timeout') {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(label)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 function buildTextFileIfNeeded(title, text, url) {
@@ -92,11 +69,24 @@ function buildTextFileIfNeeded(title, text, url) {
   });
 }
 
-async function notifyClients(msg) {
-  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  for (const client of clients) {
-    client.postMessage(msg);
+function notifyShareReady() {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('ferry-share-target');
+      ch.postMessage({ type: 'shared' });
+      ch.close();
+    }
+  } catch {
+    // Non-fatal
   }
+  return self.clients
+    .matchAll({ type: 'window', includeUncontrolled: true })
+    .then((clients) => {
+      for (const client of clients) {
+        client.postMessage({ type: 'shared_ready' });
+      }
+    })
+    .catch(() => {});
 }
 
 self.addEventListener('install', (event) => {
@@ -129,32 +119,12 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Reply immediately if an older tab asks via claim_shared so it never stays stuck spinning.
 self.addEventListener('message', (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
-
-  if (data.type === 'claim_shared') {
-    const source = event.source;
-    if (!source || typeof source.postMessage !== 'function') return;
-
-    if (pendingShare) {
-      if (Date.now() - pendingShare.receivedAt <= SHARE_MAX_AGE_MS) {
-        source.postMessage({ type: 'shared_payload', payload: pendingShare });
-      } else {
-        source.postMessage({ type: 'shared_empty' });
-      }
-      pendingShare = null;
-      shareError = null;
-      shareClaimed = true;
-      clearShareFromIdb();
-    } else if (shareInFlight) {
-      source.postMessage({ type: 'shared_loading' });
-    } else if (shareError) {
-      source.postMessage({ type: 'shared_error', reason: shareError });
-      shareError = null;
-    } else {
-      source.postMessage({ type: 'shared_empty' });
-    }
+  if (data.type === 'claim_shared' && event.source && typeof event.source.postMessage === 'function') {
+    event.source.postMessage({ type: 'shared_empty' });
   }
 });
 
@@ -170,60 +140,62 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Handle Web Share Target POST from the OS share sheet (Android/Windows PWA).
-  // Redirect immediately so the app UI opens instantaneously, while parsing formData()
-  // in event.waitUntil without copying bytes into IndexedDB.
+  // Await formData() and IndexedDB write INSIDE respondWith so Chromium never aborts
+  // the POST body stream on redirect, and files survive Render wake-ups and SW restarts.
   if (url.pathname === '/share-target' && event.request.method === 'POST') {
-    pendingShare = null;
-    shareError = null;
-    shareClaimed = false;
-    shareInFlight = true;
-
-    const handoffPromise = (async () => {
-      try {
-        const formData = await event.request.formData();
-        const title = formData.get('title');
-        const text = formData.get('text');
-        const sharedUrl = formData.get('url');
-        const rawFiles = formData.getAll('files');
-        const files = rawFiles.filter((entry) => entry instanceof File && entry.name);
-
-        if (files.length === 0) {
-          const noteFile = buildTextFileIfNeeded(title, text, sharedUrl);
-          if (noteFile) {
-            files.push(noteFile);
-          }
-        }
-
-        if (files.length > 0) {
-          const label = typeof title === 'string' && title.trim() ? title.trim().slice(0, 80) : '';
-          const payload = { files, label, receivedAt: Date.now() };
-          pendingShare = payload;
-          shareInFlight = false;
-          await notifyClients({ type: 'shared_ready' });
-
-          // Persist smaller/medium files so they survive SW restarts during server wake-up.
-          const totalBytes = files.reduce((sum, f) => sum + (f.size || 0), 0);
-          if (!shareClaimed && totalBytes <= SHARE_IDB_MAX_BYTES) {
-            await persistShareToIdb(payload);
-            // If a client claimed while IDB write was finishing, clean it right back up.
-            if (shareClaimed) {
-              await clearShareFromIdb();
+    event.respondWith(
+      (async () => {
+        try {
+          const rawLen = event.request.headers.get('content-length');
+          if (rawLen) {
+            const parsedLen = Number(rawLen);
+            if (Number.isFinite(parsedLen) && parsedLen > MAX_SHARE_CONTENT_LENGTH_BYTES) {
+              return Response.redirect('/?share_error=too_large', 303);
             }
           }
-        } else {
-          shareInFlight = false;
-          shareError = 'empty';
-          await notifyClients({ type: 'shared_error', reason: 'empty' });
-        }
-      } catch {
-        shareInFlight = false;
-        shareError = 'failed';
-        await notifyClients({ type: 'shared_error', reason: 'failed' });
-      }
-    })();
 
-    event.waitUntil(handoffPromise);
-    event.respondWith(Response.redirect('/?shared=pending', 303));
+          const formData = await withTimeout(
+            event.request.formData(),
+            SHARE_PARSE_TIMEOUT_MS,
+            'share_timeout'
+          );
+
+          const title = formData.get('title');
+          const text = formData.get('text');
+          const sharedUrl = formData.get('url');
+          const rawFiles = formData.getAll('files');
+          const files = rawFiles.filter((entry) => entry instanceof File && entry.name);
+
+          if (files.length === 0) {
+            const noteFile = buildTextFileIfNeeded(title, text, sharedUrl);
+            if (noteFile) {
+              files.push(noteFile);
+            }
+          }
+
+          if (files.length === 0) {
+            return Response.redirect('/?share_error=empty', 303);
+          }
+
+          const totalBytes = files.reduce((sum, f) => sum + (f.size || 0), 0);
+          if (totalBytes > MAX_SHARE_TARGET_BYTES) {
+            return Response.redirect('/?share_error=too_large', 303);
+          }
+
+          const label = typeof title === 'string' && title.trim() ? title.trim().slice(0, 80) : '';
+          await withTimeout(
+            savePendingShare({ files, label, receivedAt: Date.now() }),
+            SHARE_IDB_TIMEOUT_MS,
+            'share_timeout'
+          );
+          await notifyShareReady();
+          return Response.redirect('/?shared=1', 303);
+        } catch (err) {
+          const reason = err && err.message === 'share_timeout' ? 'timeout' : 'failed';
+          return Response.redirect(`/?share_error=${reason}`, 303);
+        }
+      })()
+    );
     return;
   }
 

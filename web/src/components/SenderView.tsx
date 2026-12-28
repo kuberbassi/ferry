@@ -113,40 +113,30 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession, backendSt
     }, 2600);
   };
 
-  // PWA share target support: instant redirect + zero-copy SW postMessage handoff
-  // with IndexedDB fallback so files survive SW restarts while a sleeping server wakes up.
+  // PWA share target support: SW saves shared files to IndexedDB inside respondWith()
+  // before redirecting to /?shared=1 so files survive both fast opens and server wake-ups.
   useEffect(() => {
     let active = true;
-    let receivedSharedPayload = false;
-    let waitingForPending = new URL(window.location.href).searchParams.get('shared') === 'pending';
-    let shareTimeoutId: number | null = null;
+    let legacyTimerId: number | null = null;
 
-    const clearShareTimeout = () => {
-      if (shareTimeoutId !== null) {
-        window.clearTimeout(shareTimeoutId);
-        shareTimeoutId = null;
+    const getShareErrorMessage = (reason: string | null): string => {
+      if (reason === 'too_large') {
+        return 'Files over 512 MB cannot pass through the OS Share menu. Tap "Choose files" below to stream directly from disk at full speed.';
       }
+      if (reason === 'timeout') {
+        return 'The OS Share menu handoff timed out. Tap "Choose files" below to pick your file directly.';
+      }
+      if (reason === 'empty') {
+        return 'No readable file was received from the OS Share menu. Tap "Choose files" below to pick your file directly.';
+      }
+      return 'Your browser could not pass that file through the OS Share menu. Tap "Choose files" below to pick your file directly.';
     };
 
-    const startShareTimeout = () => {
-      clearShareTimeout();
-      shareTimeoutId = window.setTimeout(async () => {
-        shareTimeoutId = null;
-        if (!active || receivedSharedPayload) return;
-        const fallback = await consumePendingSharedPayload();
-        if (!active) return;
-        if (fallback?.files?.length) {
-          applySharedPayload(fallback);
-          return;
-        }
-        setShareLoading(false);
-        setHomeMode('send');
-        setShareError(
-          'The OS Share menu handoff timed out. Tap "Choose files" below to pick your file directly.'
-        );
-        waitingForPending = false;
-        cleanShareUrl();
-      }, 15_000);
+    const clearLegacyTimer = () => {
+      if (legacyTimerId !== null) {
+        window.clearTimeout(legacyTimerId);
+        legacyTimerId = null;
+      }
     };
 
     const cleanShareUrl = () => {
@@ -161,13 +151,11 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession, backendSt
 
     const applySharedPayload = (payload: { files?: File[]; label?: string }) => {
       if (!active) return;
-      clearShareTimeout();
-      waitingForPending = false;
+      clearLegacyTimer();
       setShareLoading(false);
       if (payload?.files?.length) {
         const collected = collectFromFileList(payload.files);
         if (collected.length > 0) {
-          receivedSharedPayload = true;
           setItems((prev) => mergeLocalItems(prev, collected));
           setHomeMode('send');
           setShareError(null);
@@ -178,20 +166,54 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession, backendSt
       cleanShareUrl();
     };
 
-    const claimFromSw = () => {
-      if ('serviceWorker' in navigator) {
-        const target = navigator.serviceWorker.controller;
-        if (target) {
-          target.postMessage({ type: 'claim_shared' });
-        } else {
-          navigator.serviceWorker.ready
-            .then((reg) => {
-              reg.active?.postMessage({ type: 'claim_shared' });
-            })
-            .catch(() => {});
-        }
+    const loadShared = async () => {
+      const currentUrl = new URL(window.location.href);
+      const errParam = currentUrl.searchParams.get('share_error');
+      if (errParam) {
+        clearLegacyTimer();
+        setHomeMode('send');
+        setShareLoading(false);
+        setShareError(getShareErrorMessage(errParam));
+        cleanShareUrl();
+        return;
       }
+
+      const sharedParam = currentUrl.searchParams.get('shared');
+      if (sharedParam === '1' || sharedParam === 'pending') {
+        setShareLoading(true);
+      }
+
+      const payload = await consumePendingSharedPayload();
+      if (!active) return;
+
+      if (payload?.files?.length) {
+        applySharedPayload(payload);
+        return;
+      }
+
+      if (sharedParam === '1') {
+        setShareLoading(false);
+        cleanShareUrl();
+        return;
+      }
+
+      if (sharedParam === 'pending') {
+        // Legacy fallback for older cached SW versions: never hang past 5s
+        navigator.serviceWorker?.controller?.postMessage({ type: 'claim_shared' });
+        legacyTimerId = window.setTimeout(() => {
+          legacyTimerId = null;
+          if (!active) return;
+          setShareLoading(false);
+          setShareError(getShareErrorMessage('timeout'));
+          cleanShareUrl();
+        }, 5_000);
+        return;
+      }
+
+      setShareLoading(false);
     };
+
+    loadShared();
 
     const onSwMessage = async (event: MessageEvent) => {
       if (!active) return;
@@ -200,45 +222,23 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession, backendSt
       if (msg.type === 'shared_payload' && msg.payload) {
         applySharedPayload(msg.payload);
       } else if (msg.type === 'shared_ready') {
-        claimFromSw();
-      } else if (msg.type === 'shared_loading') {
-        if (!receivedSharedPayload) {
-          setShareLoading(true);
-          startShareTimeout();
-        }
+        const payload = await consumePendingSharedPayload();
+        if (payload?.files?.length) applySharedPayload(payload);
       } else if (msg.type === 'shared_empty') {
-        if (receivedSharedPayload) {
-          clearShareTimeout();
-          setShareLoading(false);
-          return;
-        }
-        // SW may have restarted while the server was waking up; check IndexedDB backup.
-        const fallback = await consumePendingSharedPayload();
+        const payload = await consumePendingSharedPayload();
         if (!active) return;
-        if (fallback?.files?.length) {
-          applySharedPayload(fallback);
-          return;
-        }
-        clearShareTimeout();
-        setShareLoading(false);
-        if (waitingForPending) {
-          waitingForPending = false;
-          setHomeMode('send');
-          setShareError(
-            'The OS Share menu handoff expired before the app opened. Tap "Choose files" below to pick your file directly.'
-          );
+        if (payload?.files?.length) {
+          applySharedPayload(payload);
+        } else {
+          clearLegacyTimer();
+          setShareLoading(false);
           cleanShareUrl();
         }
       } else if (msg.type === 'shared_error') {
-        clearShareTimeout();
-        waitingForPending = false;
+        clearLegacyTimer();
         setShareLoading(false);
         setHomeMode('send');
-        setShareError(
-          msg.reason === 'empty'
-            ? 'No readable file was received from the OS Share menu. Tap "Choose files" below to pick your file directly.'
-            : 'Your browser could not pass that file through the OS Share menu. Tap "Choose files" below to stream it directly from disk.'
-        );
+        setShareError(getShareErrorMessage(typeof msg.reason === 'string' ? msg.reason : 'failed'));
         cleanShareUrl();
       }
     };
@@ -247,54 +247,33 @@ export const SenderView: React.FC<SenderViewProps> = ({ onJoinSession, backendSt
       navigator.serviceWorker.addEventListener('message', onSwMessage);
     }
 
-    const loadShared = async () => {
-      const initialUrl = new URL(window.location.href);
-      const errParam = initialUrl.searchParams.get('share_error');
-      if (errParam) {
-        clearShareTimeout();
-        waitingForPending = false;
-        setHomeMode('send');
-        setShareLoading(false);
-        setShareError(
-          'Your browser could not pass that file through the OS Share menu. Tap "Choose files" below to stream it directly from disk.'
-        );
-        cleanShareUrl();
-        return;
-      }
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel('ferry-share-target');
+      channel.onmessage = async (event) => {
+        if (!active || event.data?.type !== 'shared') return;
+        const payload = await consumePendingSharedPayload();
+        if (payload?.files?.length) applySharedPayload(payload);
+      };
+    }
 
-      if (waitingForPending) {
-        setShareLoading(true);
-        startShareTimeout();
-      }
-
-      // Check IndexedDB backup immediately (covers SW restart after OS handoff)
+    const onFocus = async () => {
       const payload = await consumePendingSharedPayload();
-      if (payload?.files?.length) {
-        applySharedPayload(payload);
-        return;
-      }
-
-      claimFromSw();
+      if (payload?.files?.length) applySharedPayload(payload);
+    };
+    const onVisibility = async () => {
+      if (document.hidden) return;
+      const payload = await consumePendingSharedPayload();
+      if (payload?.files?.length) applySharedPayload(payload);
     };
 
-    loadShared();
-
-    const onFocus = () => {
-      if (!receivedSharedPayload) {
-        claimFromSw();
-      }
-    };
-    const onVisibility = () => {
-      if (!document.hidden && !receivedSharedPayload) {
-        claimFromSw();
-      }
-    };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       active = false;
-      clearShareTimeout();
+      clearLegacyTimer();
+      channel?.close();
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', onSwMessage);
       }
