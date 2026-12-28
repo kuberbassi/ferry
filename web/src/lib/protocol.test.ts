@@ -12,6 +12,7 @@ import {
   sanitizeFileName,
   sanitizeRelativePath,
 } from './protocol.ts';
+import { getStunOnlyIceServers, hasTurnServer } from './rtcStats.ts';
 
 describe('binary frame codec', () => {
   it('round-trips a valid frame including large 64-bit offsets (40 GB+)', () => {
@@ -100,5 +101,35 @@ describe('formatting helpers', () => {
     assert.equal(formatSpeed(NaN), '0 B/s');
     assert.equal(formatEta(1000, 0), '-');
     assert.equal(formatEta(10 * 1024, 2 * 1024), '5s');
+  });
+});
+
+describe('ICE server helpers', () => {
+  it('detects turn: and turns: URLs across string and array entries', () => {
+    assert.equal(hasTurnServer([{ urls: 'stun:stun.cloudflare.com:3478' }]), false);
+    assert.equal(
+      hasTurnServer([
+        { urls: ['stun:stun.l.google.com:19302'] },
+        { urls: 'turn:relay.example.com:80', username: 'u', credential: 'p' },
+      ]),
+      true
+    );
+    assert.equal(
+      hasTurnServer([{ urls: ['TURNS:relay.example.com:443?transport=tcp'] }]),
+      true
+    );
+  });
+
+  it('filters out turn:/turns: URLs while preserving STUN servers', () => {
+    const filtered = getStunOnlyIceServers([
+      { urls: ['stun:stun.cloudflare.com:3478', 'turn:relay.example.com:80'] },
+      { urls: ['turns:relay.example.com:443?transport=tcp'], username: 'u', credential: 'p' },
+      { urls: 'stun:stun.l.google.com:19302' },
+    ]);
+
+    assert.deepEqual(filtered, [
+      { urls: ['stun:stun.cloudflare.com:3478'] },
+      { urls: ['stun:stun.l.google.com:19302'] },
+    ]);
   });
 });

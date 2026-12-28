@@ -22,7 +22,11 @@ import {
   PublicSessionInfo,
   SignallingClient,
 } from '../lib/signalling';
-import { detectRouteDiagnostics } from '../lib/rtcStats';
+import {
+  detectRouteDiagnostics,
+  getStunOnlyIceServers,
+  hasTurnServer,
+} from '../lib/rtcStats';
 import { createBgInterval } from '../lib/bgTimer';
 import {
   clearResumeFile,
@@ -807,8 +811,17 @@ export function useRecipientSession(
         manifestLabel: sessionInfo.label,
       }));
 
+      const turnAvailable = hasTurnServer(config.ice_servers);
+      const stunOnlyServers = turnAvailable
+        ? getStunOnlyIceServers(config.ice_servers)
+        : config.ice_servers;
+      const initialIceServers =
+        stunOnlyServers.length > 0 ? stunOnlyServers : config.ice_servers;
+      let turnEnabled = !turnAvailable || stunOnlyServers.length === 0;
+      let hasReceivedOffer = false;
+
       const pc = new RTCPeerConnection({
-        iceServers: config.ice_servers,
+        iceServers: initialIceServers,
         iceCandidatePoolSize: 4,
       });
       pcRef.current = pc;
@@ -1006,7 +1019,20 @@ export function useRecipientSession(
       const signalClient = new SignallingClient(
         async (signal) => {
           if (signal.type === 'offer') {
-            // Handles both initial offer AND mid-transfer ICE restart offers seamlessly
+            // Subsequent offers are ICE restarts (TURN fallback or network recovery):
+            // upgrade to full STUN+TURN servers before creating the answer.
+            if (hasReceivedOffer && !turnEnabled && turnAvailable) {
+              try {
+                pc.setConfiguration({
+                  iceServers: config.ice_servers,
+                  iceCandidatePoolSize: 4,
+                });
+                turnEnabled = true;
+              } catch {
+                // Keep existing ICE configuration if browser rejects setConfiguration
+              }
+            }
+            hasReceivedOffer = true;
             await pc.setRemoteDescription({ type: 'offer', sdp: signal.sdp });
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);

@@ -30,7 +30,12 @@ import {
   revokeTransferSession,
   SignallingClient,
 } from '../lib/signalling';
-import { detectRouteDiagnostics } from '../lib/rtcStats';
+import {
+  detectRouteDiagnostics,
+  getStunOnlyIceServers,
+  hasTurnServer,
+  STUN_ONLY_TIMEOUT_MS,
+} from '../lib/rtcStats';
 import { createBgInterval } from '../lib/bgTimer';
 
 const EMPTY_ROUTE: RouteDiagnostics = {
@@ -128,6 +133,8 @@ export function useSenderSession(
   const etaSamplesRef = useRef<{ ts: number; bytes: number }[]>([]);
   const lastPeerActivityTsRef = useRef(0);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const turnFallbackTimerRef = useRef<number | null>(null);
+  const startTurnFallbackRef = useRef<(() => void) | null>(null);
   const activeStreamGenRef = useRef<Map<string, number>>(new Map());
   const backpressureWaitMsRef = useRef(0);
   const diskIoWaitMsRef = useRef(0);
@@ -165,6 +172,11 @@ export function useSenderSession(
   }, [items, broadcastManifest, state.lifecycle]);
 
   const cleanupPeer = useCallback(() => {
+    if (turnFallbackTimerRef.current !== null) {
+      window.clearTimeout(turnFallbackTimerRef.current);
+      turnFallbackTimerRef.current = null;
+    }
+    startTurnFallbackRef.current = null;
     if (stopStatsTimerRef.current) {
       stopStatsTimerRef.current();
       stopStatsTimerRef.current = null;
@@ -544,7 +556,15 @@ export function useSenderSession(
       cleanupPeer();
       activeRecipientIdRef.current = recipientId;
 
-      const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 4 });
+      const turnAvailable = hasTurnServer(iceServers);
+      const stunOnlyServers = turnAvailable ? getStunOnlyIceServers(iceServers) : iceServers;
+      const initialIceServers = stunOnlyServers.length > 0 ? stunOnlyServers : iceServers;
+      let turnEnabled = !turnAvailable || stunOnlyServers.length === 0;
+
+      const pc = new RTCPeerConnection({
+        iceServers: initialIceServers,
+        iceCandidatePoolSize: 4,
+      });
       pcRef.current = pc;
 
       const dc = pc.createDataChannel('ferry-transfer', { ordered: true });
@@ -562,11 +582,27 @@ export function useSenderSession(
         }
       };
 
+      const clearTurnFallbackTimer = () => {
+        if (turnFallbackTimerRef.current !== null) {
+          window.clearTimeout(turnFallbackTimerRef.current);
+          turnFallbackTimerRef.current = null;
+        }
+      };
+
       let iceRestarting = false;
       const triggerIceRestart = async () => {
-        if (iceRestarting || pc.signalingState === 'closed') return;
+        if (iceRestarting || pcRef.current !== pc || pc.signalingState === 'closed') return;
+        clearTurnFallbackTimer();
         iceRestarting = true;
         try {
+          if (!turnEnabled && turnAvailable) {
+            try {
+              pc.setConfiguration({ iceServers, iceCandidatePoolSize: 4 });
+              turnEnabled = true;
+            } catch {
+              // Keep existing ICE configuration if browser rejects setConfiguration
+            }
+          }
           const offer = await pc.createOffer({ iceRestart: true });
           await pc.setLocalDescription(offer);
           signallingRef.current?.send({
@@ -583,10 +619,41 @@ export function useSenderSession(
         }
       };
 
+      startTurnFallbackRef.current = () => {
+        if (
+          turnEnabled ||
+          !turnAvailable ||
+          turnFallbackTimerRef.current !== null ||
+          pcRef.current !== pc ||
+          pc.signalingState === 'closed' ||
+          pc.iceConnectionState === 'connected' ||
+          pc.iceConnectionState === 'completed' ||
+          dc.readyState === 'open'
+        ) {
+          return;
+        }
+        turnFallbackTimerRef.current = window.setTimeout(() => {
+          turnFallbackTimerRef.current = null;
+          if (
+            !turnEnabled &&
+            pcRef.current === pc &&
+            pc.signalingState !== 'closed' &&
+            pc.iceConnectionState !== 'connected' &&
+            pc.iceConnectionState !== 'completed' &&
+            dc.readyState !== 'open'
+          ) {
+            triggerIceRestart();
+          }
+        }, STUN_ONLY_TIMEOUT_MS);
+      };
+
       pc.oniceconnectionstatechange = () => {
-        if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
+        if (pc.iceConnectionState === 'checking') {
+          startTurnFallbackRef.current?.();
+        } else if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
           triggerIceRestart();
         } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+          clearTurnFallbackTimer();
           detectRouteDiagnostics(pc).then((route) => {
             setState((prev) => ({
               ...prev,
@@ -599,6 +666,7 @@ export function useSenderSession(
 
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'connected') {
+          clearTurnFallbackTimer();
           detectRouteDiagnostics(pc).then((route) => {
             setState((prev) => ({
               ...prev,
@@ -612,6 +680,7 @@ export function useSenderSession(
       };
 
       dc.onopen = () => {
+        clearTurnFallbackTimer();
         setState((prev) => ({
           ...prev,
           recipientConnected: true,
@@ -895,6 +964,7 @@ export function useSenderSession(
               const cand = pendingCandidatesRef.current.shift()!;
               await pcRef.current.addIceCandidate(cand).catch(() => {});
             }
+            startTurnFallbackRef.current?.();
           } else if (signal.type === 'ice_candidate' && pcRef.current) {
             if (pcRef.current.remoteDescription) {
               await pcRef.current.addIceCandidate(signal.candidate).catch(() => {});

@@ -1,4 +1,33 @@
-import { ConnectionMode, RouteDiagnostics } from './protocol';
+import type { ConnectionMode, RouteDiagnostics } from './protocol';
+
+/** How long to attempt direct STUN-only ICE before falling back to TURN relay. */
+export const STUN_ONLY_TIMEOUT_MS = 4_000;
+
+function isTurnUrl(url: string): boolean {
+  return /^turns?:/i.test(url.trim());
+}
+
+/** Returns true if any configured ICE server contains a turn: or turns: URL. */
+export function hasTurnServer(iceServers: RTCIceServer[]): boolean {
+  return iceServers.some((server) => {
+    const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+    return urls.some(isTurnUrl);
+  });
+}
+
+/** Filters turn:/turns: URLs out so Phase 1 ICE attempts direct P2P only. */
+export function getStunOnlyIceServers(iceServers: RTCIceServer[]): RTCIceServer[] {
+  const result: RTCIceServer[] = [];
+  for (const server of iceServers) {
+    const urls = (Array.isArray(server.urls) ? server.urls : [server.urls]).filter(
+      (url) => !isTurnUrl(url)
+    );
+    if (urls.length > 0) {
+      result.push({ ...server, urls });
+    }
+  }
+  return result;
+}
 
 /**
  * Inspects RTCPeerConnection stats to honestly report whether traffic is
