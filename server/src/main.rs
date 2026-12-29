@@ -461,7 +461,12 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
         while let Some(msg) = rx.recv().await {
             match serde_json::to_string(&msg) {
                 Ok(text) => {
-                    if ws_sender.send(Message::Text(text.into())).await.is_err() {
+                    let send_res = tokio::time::timeout(
+                        Duration::from_secs(10),
+                        ws_sender.send(Message::Text(text.into())),
+                    )
+                    .await;
+                    if !matches!(send_res, Ok(Ok(()))) {
                         break;
                     }
                 }
@@ -558,6 +563,7 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
             ClientSignal::JoinRecipient {
                 session_id,
                 recipient_token,
+                recipient_id: resume_recipient_id,
             } => {
                 if role.is_some() {
                     continue;
@@ -571,9 +577,12 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
                     });
                     break;
                 }
+                let valid_resume = resume_recipient_id
+                    .as_deref()
+                    .filter(|rid| is_valid_token_format(rid, 4, 32));
                 match state
                     .store
-                    .join_recipient(&session_id, &recipient_token, tx.clone())
+                    .join_recipient_with_resume(&session_id, &recipient_token, valid_resume, tx.clone())
                     .await
                 {
                     Ok(recipient_id) => {
@@ -723,7 +732,7 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
             {
                 let store_clone = state.store.clone();
                 tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    tokio::time::sleep(Duration::from_secs(60)).await;
                     store_clone
                         .cleanup_sender_if_offline(&session_id, disconnect_seq)
                         .await;
@@ -734,10 +743,23 @@ async fn handle_ws(socket: WebSocket, state: AppState) {
             session_id,
             recipient_id,
         }) => {
-            state
+            if let Some(disconnect_seq) = state
                 .store
                 .disconnect_recipient(&session_id, &recipient_id)
-                .await;
+                .await
+            {
+                let store_clone = state.store.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    store_clone
+                        .notify_recipient_left_if_offline(
+                            &session_id,
+                            &recipient_id,
+                            disconnect_seq,
+                        )
+                        .await;
+                });
+            }
         }
         None => {}
     }

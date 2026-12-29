@@ -134,11 +134,15 @@ export function useSenderSession(
   const lastPeerActivityTsRef = useRef(0);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const turnFallbackTimerRef = useRef<number | null>(null);
+  const iceDisconnectTimerRef = useRef<number | null>(null);
   const startTurnFallbackRef = useRef<(() => void) | null>(null);
+  const triggerIceRestartRef = useRef<(() => void) | null>(null);
   const activeStreamGenRef = useRef<Map<string, number>>(new Map());
+  const streamInterruptWaitersRef = useRef<Set<() => void>>(new Set());
   const backpressureWaitMsRef = useRef(0);
   const diskIoWaitMsRef = useRef(0);
   const hashMsRef = useRef(0);
+  const lastStallRestartTsRef = useRef(0);
 
   const sendControl = useCallback((msg: DataControlMessage) => {
     const dc = dcRef.current;
@@ -176,7 +180,12 @@ export function useSenderSession(
       window.clearTimeout(turnFallbackTimerRef.current);
       turnFallbackTimerRef.current = null;
     }
+    if (iceDisconnectTimerRef.current !== null) {
+      window.clearTimeout(iceDisconnectTimerRef.current);
+      iceDisconnectTimerRef.current = null;
+    }
     startTurnFallbackRef.current = null;
+    triggerIceRestartRef.current = null;
     if (stopStatsTimerRef.current) {
       stopStatsTimerRef.current();
       stopStatsTimerRef.current = null;
@@ -202,8 +211,11 @@ export function useSenderSession(
     lastAckTsRef.current = 0;
     etaSamplesRef.current = [];
     lastPeerActivityTsRef.current = 0;
+    lastStallRestartTsRef.current = 0;
     for (const wake of ackWaitersRef.current) wake();
     ackWaitersRef.current.clear();
+    for (const interrupt of streamInterruptWaitersRef.current) interrupt();
+    streamInterruptWaitersRef.current.clear();
   }, []);
 
   const resetInflightProgress = useCallback(() => {
@@ -270,27 +282,57 @@ export function useSenderSession(
     });
   };
 
-  const waitForBufferDrain = (dc: RTCDataChannel): Promise<void> => {
+  const waitForBufferDrain = (
+    dc: RTCDataChannel,
+    fileId: string,
+    myGen: number
+  ): Promise<boolean> => {
     if (dc.bufferedAmount <= MAX_BUFFERED_AMOUNT || dc.readyState !== 'open') {
-      return Promise.resolve();
+      return Promise.resolve(dc.readyState === 'open');
     }
     const waitStart = performance.now();
     return new Promise((resolve) => {
       let done = false;
       let stopPoll: (() => void) | null = null;
-      const finish = () => {
+      const finish = (ok: boolean) => {
         if (done) return;
         done = true;
+        window.clearTimeout(timeoutId);
         backpressureWaitMsRef.current += performance.now() - waitStart;
-        dc.removeEventListener('bufferedamountlow', finish);
+        dc.removeEventListener('bufferedamountlow', onLow);
+        streamInterruptWaitersRef.current.delete(onInterrupt);
         if (stopPoll) stopPoll();
-        resolve();
+        resolve(ok);
       };
-      dc.addEventListener('bufferedamountlow', finish);
+      const onLow = () => finish(dc.readyState === 'open');
+      const onInterrupt = () => {
+        if (
+          dc.readyState !== 'open' ||
+          cancelledFilesRef.current.has(fileId) ||
+          activeStreamGenRef.current.get(fileId) !== myGen
+        ) {
+          finish(false);
+        }
+      };
+      // Safety ceiling so a congested/dropped path never deadlocks the sender forever
+      const timeoutId = window.setTimeout(() => {
+        triggerIceRestartRef.current?.();
+        finish(dc.readyState === 'open');
+      }, 20_000);
+      dc.addEventListener('bufferedamountlow', onLow);
+      streamInterruptWaitersRef.current.add(onInterrupt);
       // Unthrottled Web Worker poll so background tab switching never stalls WebRTC
       stopPoll = createBgInterval(() => {
-        if (dc.readyState !== 'open' || dc.bufferedAmount <= BUFFERED_LOW_THRESHOLD) {
-          finish();
+        if (
+          dc.readyState !== 'open' ||
+          cancelledFilesRef.current.has(fileId) ||
+          activeStreamGenRef.current.get(fileId) !== myGen
+        ) {
+          finish(false);
+          return;
+        }
+        if (dc.bufferedAmount <= BUFFERED_LOW_THRESHOLD) {
+          finish(true);
         }
       }, 20);
     });
@@ -314,6 +356,11 @@ export function useSenderSession(
       const fileSeq = fileSeqCounterRef.current++;
       const file = item.file;
       const startOffset = Math.max(0, Math.min(req.startOffset, file.size));
+      // Keep ACK baseline aligned when resuming so in-flight math never spikes falsely
+      ackedBytesRef.current.set(
+        req.fileId,
+        Math.max(ackedBytesRef.current.get(req.fileId) ?? 0, startOffset)
+      );
       const maxSctp = pcRef.current?.sctp?.maxMessageSize;
       // Negotiate up to 128 KB SCTP payload when supported (halves frame overhead vs 64 KB)
       // while always respecting a smaller negotiated pc.sctp.maxMessageSize.
@@ -459,13 +506,30 @@ export function useSenderSession(
             await waitForInFlightWindow(dc, req.fileId, curSentOffset, myGen);
           }
           if (dc.bufferedAmount > MAX_BUFFERED_AMOUNT && dc.readyState === 'open') {
-            await waitForBufferDrain(dc);
+            const canContinue = await waitForBufferDrain(dc, req.fileId, myGen);
+            if (!canContinue) {
+              if (activeStreamGenRef.current.get(req.fileId) !== myGen) {
+                return;
+              }
+              if (cancelledFilesRef.current.has(req.fileId)) {
+                continue;
+              }
+              throw new Error('Data channel closed while draining buffer');
+            }
           }
 
+          if (!dcRef.current || dcRef.current.readyState !== 'open') {
+            throw new Error('Data channel closed during transfer');
+          }
           const chunkEnd = Math.min(batchPos + effectiveChunkSize, batchBytes.byteLength);
           const chunk = batchBytes.subarray(batchPos, chunkEnd);
           const frame = encodeChunkFrame(fileSeq, offset + batchPos, chunk);
-          dc.send(frame);
+          try {
+            dc.send(frame);
+          } catch {
+            triggerIceRestartRef.current?.();
+            throw new Error('Data channel send failed during transfer');
+          }
 
           batchPos = chunkEnd;
           bytesSinceSampleRef.current += chunk.byteLength;
@@ -589,10 +653,18 @@ export function useSenderSession(
         }
       };
 
+      const clearIceDisconnectTimer = () => {
+        if (iceDisconnectTimerRef.current !== null) {
+          window.clearTimeout(iceDisconnectTimerRef.current);
+          iceDisconnectTimerRef.current = null;
+        }
+      };
+
       let iceRestarting = false;
       const triggerIceRestart = async () => {
         if (iceRestarting || pcRef.current !== pc || pc.signalingState === 'closed') return;
         clearTurnFallbackTimer();
+        clearIceDisconnectTimer();
         iceRestarting = true;
         try {
           if (!turnEnabled && turnAvailable) {
@@ -617,6 +689,9 @@ export function useSenderSession(
             iceRestarting = false;
           }, 3000);
         }
+      };
+      triggerIceRestartRef.current = () => {
+        void triggerIceRestart();
       };
 
       startTurnFallbackRef.current = () => {
@@ -650,10 +725,26 @@ export function useSenderSession(
       pc.oniceconnectionstatechange = () => {
         if (pc.iceConnectionState === 'checking') {
           startTurnFallbackRef.current?.();
-        } else if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
+        } else if (pc.iceConnectionState === 'disconnected') {
+          // Debounce transient Wi-Fi jitter (1.5s) before restarting ICE
+          if (iceDisconnectTimerRef.current === null) {
+            iceDisconnectTimerRef.current = window.setTimeout(() => {
+              iceDisconnectTimerRef.current = null;
+              if (
+                pcRef.current === pc &&
+                pc.iceConnectionState !== 'connected' &&
+                pc.iceConnectionState !== 'completed'
+              ) {
+                triggerIceRestart();
+              }
+            }, 1_500);
+          }
+        } else if (pc.iceConnectionState === 'failed') {
+          clearIceDisconnectTimer();
           triggerIceRestart();
         } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
           clearTurnFallbackTimer();
+          clearIceDisconnectTimer();
           detectRouteDiagnostics(pc).then((route) => {
             setState((prev) => ({
               ...prev,
@@ -667,6 +758,7 @@ export function useSenderSession(
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'connected') {
           clearTurnFallbackTimer();
+          clearIceDisconnectTimer();
           detectRouteDiagnostics(pc).then((route) => {
             setState((prev) => ({
               ...prev,
@@ -675,6 +767,7 @@ export function useSenderSession(
             }));
           });
         } else if (pc.connectionState === 'failed') {
+          clearIceDisconnectTimer();
           triggerIceRestart();
         }
       };
@@ -758,6 +851,16 @@ export function useSenderSession(
           const peerHealth: PeerHealth =
             idleMs > 10_000 ? 'stalled' : idleMs > 3_000 ? 'buffering' : 'active';
 
+          // Proactively kick ICE restart if a transfer stalls silently (>12s)
+          if (
+            idleMs > 12_000 &&
+            activeWorkersRef.current > 0 &&
+            now - lastStallRestartTsRef.current > 12_000
+          ) {
+            lastStallRestartTsRef.current = now;
+            triggerIceRestartRef.current?.();
+          }
+
           // Adaptive 4-32 MB ACK-paced window tuning (AIMD)
           if (hasReceivedAnyAckRef.current) {
             const ackAgeMs = lastAckTsRef.current > 0 ? now - lastAckTsRef.current : 0;
@@ -815,15 +918,24 @@ export function useSenderSession(
           if (msg.type === 'request_files') {
             for (const r of msg.requests) {
               cancelledFilesRef.current.delete(r.fileId);
+              // Bump generation to immediately preempt any stalled in-flight loop for this fileId
+              activeStreamGenRef.current.set(
+                r.fileId,
+                (activeStreamGenRef.current.get(r.fileId) ?? 0) + 1
+              );
               // Deduplicate if already queued
               streamingQueueRef.current = streamingQueueRef.current.filter(
                 (q) => q.fileId !== r.fileId
               );
             }
+            for (const wake of ackWaitersRef.current) wake();
+            for (const interrupt of streamInterruptWaitersRef.current) interrupt();
             streamingQueueRef.current.push(...msg.requests);
             processStreamQueue();
           } else if (msg.type === 'file_cancel') {
             cancelledFilesRef.current.add(msg.fileId);
+            for (const wake of ackWaitersRef.current) wake();
+            for (const interrupt of streamInterruptWaitersRef.current) interrupt();
           } else if (msg.type === 'chunk_ack') {
             hasReceivedAnyAckRef.current = true;
             lastAckTsRef.current = performance.now();
@@ -873,11 +985,14 @@ export function useSenderSession(
       };
 
       dc.onclose = () => {
-        resetInflightProgress();
+        for (const wake of ackWaitersRef.current) wake();
+        for (const interrupt of streamInterruptWaitersRef.current) interrupt();
+        // Keep verified & in-flight progress visible briefly so reconnect/resume feels seamless
         setState((prev) => ({
           ...prev,
           recipientConnected: false,
           speedBps: 0,
+          peerHealth: prev.lifecycle === 'transferring' ? 'buffering' : 'active',
           lifecycle: prev.lifecycle === 'completed' ? 'completed' : 'waiting',
         }));
       };
@@ -947,6 +1062,10 @@ export function useSenderSession(
             setState((prev) => ({ ...prev, lifecycle: 'connecting' }));
             await setupPeerForRecipient(signal.recipient_id, config.ice_servers);
           } else if (signal.type === 'peer_left') {
+            // Never tear down a live P2P DataChannel merely because the signalling WS blipped.
+            if (dcRef.current?.readyState === 'open') {
+              return;
+            }
             cleanupPeer();
             resetInflightProgress();
             setState((prev) => ({
@@ -956,10 +1075,14 @@ export function useSenderSession(
               lifecycle: prev.lifecycle === 'completed' ? 'completed' : 'waiting',
             }));
           } else if (signal.type === 'answer' && pcRef.current) {
+            // Ignore stale/duplicate answers from before an ICE restart
+            if (pcRef.current.signalingState !== 'have-local-offer') {
+              return;
+            }
             await pcRef.current.setRemoteDescription({
               type: 'answer',
               sdp: signal.sdp,
-            });
+            }).catch(() => {});
             while (pendingCandidatesRef.current.length > 0) {
               const cand = pendingCandidatesRef.current.shift()!;
               await pcRef.current.addIceCandidate(cand).catch(() => {});
@@ -1015,6 +1138,20 @@ export function useSenderSession(
               recipientConnected: false,
             };
           });
+        },
+        () => {
+          // Signalling reconnected after a network blip: if ICE is degraded, restart right away.
+          const pc = pcRef.current;
+          if (
+            pc &&
+            pc.signalingState !== 'closed' &&
+            (pc.iceConnectionState === 'disconnected' ||
+              pc.iceConnectionState === 'failed' ||
+              pc.iceConnectionState === 'checking' ||
+              dcRef.current?.readyState !== 'open')
+          ) {
+            triggerIceRestartRef.current?.();
+          }
         }
       );
 
@@ -1060,6 +1197,24 @@ export function useSenderSession(
   const cancelFile = useCallback((fileId: string) => {
     cancelledFilesRef.current.add(fileId);
     for (const wake of ackWaitersRef.current) wake();
+    for (const interrupt of streamInterruptWaitersRef.current) interrupt();
+  }, []);
+
+  useEffect(() => {
+    const onOnline = () => {
+      const pc = pcRef.current;
+      if (
+        pc &&
+        pc.signalingState !== 'closed' &&
+        (pc.iceConnectionState === 'disconnected' ||
+          pc.iceConnectionState === 'failed' ||
+          pc.iceConnectionState === 'checking')
+      ) {
+        triggerIceRestartRef.current?.();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
   }, []);
 
   useEffect(() => {

@@ -304,6 +304,16 @@ export function useRecipientSession(
     writersRef.current.clear();
   }, []);
 
+  const getResumableOffset = useCallback(async (fileId: string, allowIdb: boolean): Promise<number> => {
+    const writer = writersRef.current.get(fileId);
+    if (writer && writer.receivedBytes > 0) {
+      return writer.receivedBytes;
+    }
+    if (!allowIdb) return 0;
+    const meta = await getResumeMeta(sessionId, fileId);
+    return meta?.ackedBytes ?? 0;
+  }, [sessionId]);
+
   const triggerFileDownload = (meta: TransferFile, blobOrFile: Blob) => {
     const url = URL.createObjectURL(blobOrFile);
     const a = document.createElement('a');
@@ -539,10 +549,19 @@ export function useRecipientSession(
             msg.startOffset > 0 &&
             existingWriter.receivedBytes === msg.startOffset
           ) {
-            // Resuming existing in-memory or disk writer cleanly
+            // Resuming existing in-memory, OPFS, or directory writer cleanly without restarting from 0
             setState((prev) => ({
               ...prev,
               lifecycle: 'transferring',
+              fileProgress: {
+                ...prev.fileProgress,
+                [msg.fileId]: {
+                  fileId: msg.fileId,
+                  bytesTransferred: existingWriter.receivedBytes,
+                  totalBytes: meta.size,
+                  status: 'transferring',
+                },
+              },
             }));
             return;
           }
@@ -772,7 +791,7 @@ export function useRecipientSession(
         }));
       }
     },
-    [finalizeFile]
+    [ensureHashWorker, feedHasher, finalizeFile, flushWriteBatch, sendControl, sessionId]
   );
 
   const connect = useCallback(async () => {
@@ -851,22 +870,25 @@ export function useRecipientSession(
           });
 
           // If ICE recovered on the same open DataChannel after a Wi-Fi/cellular switch,
-          // re-request any pending files from their last received byte offset.
+          // re-request any pending files from their exact received byte offset (works for
+          // in-memory, OPFS, AND direct-folder transfers).
           if (sawIceDisconnect && dcRef.current?.readyState === 'open') {
             sawIceDisconnect = false;
             const pendingIds = requestedIdsRef.current.filter(
               (id) => !completedIdsRef.current.has(id)
             );
             if (pendingIds.length > 0) {
-              const requests = pendingIds.map((fileId) => {
-                const writer = writersRef.current.get(fileId);
-                const startOffset = writer && !writer.writable ? writer.receivedBytes : 0;
-                return { fileId, startOffset };
-              });
-              sendControl({
-                v: PROTOCOL_VERSION,
-                type: 'request_files',
-                requests,
+              Promise.all(
+                pendingIds.map(async (fileId) => ({
+                  fileId,
+                  startOffset: await getResumableOffset(fileId, !dirHandleRef.current),
+                }))
+              ).then((requests) => {
+                sendControl({
+                  v: PROTOCOL_VERSION,
+                  type: 'request_files',
+                  requests,
+                });
               });
             }
           }
@@ -897,20 +919,16 @@ export function useRecipientSession(
             }));
           });
 
-          // Automatically resume any pending files from IndexedDB / memory offset
+          // Automatically resume any pending files from live writer (memory/OPFS/folder) or IndexedDB
           const pendingIds = requestedIdsRef.current.filter(
             (id) => !completedIdsRef.current.has(id)
           );
           if (pendingIds.length > 0) {
             Promise.all(
-              pendingIds.map(async (fileId) => {
-                const writer = writersRef.current.get(fileId);
-                if (writer && !writer.writable && writer.receivedBytes > 0) {
-                  return { fileId, startOffset: writer.receivedBytes };
-                }
-                const meta = await getResumeMeta(sessionId, fileId);
-                return { fileId, startOffset: meta?.ackedBytes ?? 0 };
-              })
+              pendingIds.map(async (fileId) => ({
+                fileId,
+                startOffset: await getResumableOffset(fileId, !dirHandleRef.current),
+              }))
             ).then((requests) => {
               sendControl({
                 v: PROTOCOL_VERSION,
@@ -993,17 +1011,19 @@ export function useRecipientSession(
           );
 
           // If network switched mid-transfer and sender didn't end session, auto-reconnect & resume!
-          if (!endedBySenderRef.current && hasPending && reconnectAttemptRef.current < 5) {
+          if (!endedBySenderRef.current && hasPending && reconnectAttemptRef.current < 12) {
             reconnectAttemptRef.current += 1;
-            const delay = Math.min(6000, 1200 * reconnectAttemptRef.current);
+            const base = Math.min(8_000, 900 * Math.pow(1.4, reconnectAttemptRef.current - 1));
+            const delay = Math.round(base + base * 0.2 * (Math.random() * 2 - 1));
             setState((prev) => ({
               ...prev,
               speedBps: 0,
+              peerHealth: 'buffering',
               lifecycle: 'connecting',
             }));
             reconnectTimerRef.current = window.setTimeout(() => {
               connect();
-            }, delay);
+            }, Math.max(400, delay));
             return;
           }
 
@@ -1033,16 +1053,24 @@ export function useRecipientSession(
               }
             }
             hasReceivedOffer = true;
-            await pc.setRemoteDescription({ type: 'offer', sdp: signal.sdp });
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-            signallingRef.current?.send({
-              type: 'answer',
-              sdp: answer.sdp,
-            });
-            while (pendingCandidatesRef.current.length > 0) {
-              const cand = pendingCandidatesRef.current.shift()!;
-              await pc.addIceCandidate(cand).catch(() => {});
+            try {
+              // Handle WebRTC glare cleanly during simultaneous ICE restarts
+              if (pc.signalingState === 'have-local-offer') {
+                await pc.setLocalDescription({ type: 'rollback' });
+              }
+              await pc.setRemoteDescription({ type: 'offer', sdp: signal.sdp });
+              const answer = await pc.createAnswer();
+              await pc.setLocalDescription(answer);
+              signallingRef.current?.send({
+                type: 'answer',
+                sdp: answer.sdp,
+              });
+              while (pendingCandidatesRef.current.length > 0) {
+                const cand = pendingCandidatesRef.current.shift()!;
+                await pc.addIceCandidate(cand).catch(() => {});
+              }
+            } catch {
+              // Wait for next ICE restart offer cleanly
             }
           } else if (signal.type === 'ice_candidate') {
             if (pc.remoteDescription) {
@@ -1063,6 +1091,9 @@ export function useRecipientSession(
                   : 'The sender ended this transfer session or went offline.',
             }));
           } else if (signal.type === 'error') {
+            if (signal.code === 'session_superseded') {
+              return;
+            }
             if (
               signal.code === 'unauthorized' ||
               signal.code === 'invalid_token' ||
@@ -1105,11 +1136,12 @@ export function useRecipientSession(
         recipient_token: recipientToken,
       });
     } catch (err) {
-      if (!endedBySenderRef.current && reconnectAttemptRef.current < 3) {
+      if (!endedBySenderRef.current && reconnectAttemptRef.current < 8) {
         reconnectAttemptRef.current += 1;
+        const base = Math.min(8_000, 1200 * Math.pow(1.4, reconnectAttemptRef.current - 1));
         reconnectTimerRef.current = window.setTimeout(() => {
           connect();
-        }, 2000);
+        }, Math.round(base));
         return;
       }
       setState((prev) => ({
@@ -1118,7 +1150,7 @@ export function useRecipientSession(
         errorMessage: err instanceof Error ? err.message : 'Unable to join transfer session',
       }));
     }
-  }, [abortAllWriters, handleDataMessage, recipientToken, sendControl, sessionId]);
+  }, [abortAllWriters, getResumableOffset, handleDataMessage, recipientToken, sendControl, sessionId]);
 
   const hasConnectedOnceRef = useRef(false);
 
@@ -1139,6 +1171,22 @@ export function useRecipientSession(
     hasConnectedOnceRef.current = true;
     connect();
   }, [backendReady, connect]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      const hasPending = requestedIdsRef.current.some((id) => !completedIdsRef.current.has(id));
+      if (!endedBySenderRef.current && hasPending && dcRef.current?.readyState !== 'open') {
+        if (reconnectTimerRef.current !== null) {
+          window.clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
+        reconnectAttemptRef.current = 0;
+        connect();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [connect]);
 
   useEffect(() => {
     return () => {
@@ -1177,6 +1225,14 @@ export function useRecipientSession(
       }
 
       if (!dcRef.current || dcRef.current.readyState !== 'open') {
+        // Persist requested IDs before reconnecting so dc.onopen resumes them automatically
+        const sortedPending = [...fileIds].sort((a, b) => {
+          const sizeA = filesRef.current.find((f) => f.id === a)?.size ?? Number.MAX_SAFE_INTEGER;
+          const sizeB = filesRef.current.find((f) => f.id === b)?.size ?? Number.MAX_SAFE_INTEGER;
+          return sizeA - sizeB;
+        });
+        requestedIdsRef.current = sortedPending;
+        for (const id of sortedPending) completedIdsRef.current.delete(id);
         await connect();
         return;
       }

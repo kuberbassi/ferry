@@ -88,6 +88,11 @@ export type ServerSignal =
     };
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, '') || '';
+const PING_INTERVAL_MS = 12_000;
+const PONG_SILENCE_TIMEOUT_MS = 32_000;
+const MAX_PENDING_MESSAGES = 64;
+const PENDING_MESSAGE_TTL_MS = 30_000;
+const MAX_RECONNECT_ATTEMPTS = 25;
 
 export interface HealthzResponse {
   status: string;
@@ -209,31 +214,59 @@ export function getWebSocketUrl(): string {
   return `${proto}//${window.location.host}/ws`;
 }
 
+interface PendingOutbound {
+  payload: Record<string, unknown>;
+  queuedAt: number;
+}
+
 export class SignallingClient {
   private ws: WebSocket | null = null;
   private stopPingTimer: (() => void) | null = null;
   private reconnectTimer: number | null = null;
   private reconnectAttempts = 0;
+  private hasOpenedOnce = false;
+  private connecting = false;
   private closedByUser = false;
+  private lastInboundTs = 0;
   private joinPayload: Record<string, unknown> | null = null;
+  private pendingQueue: PendingOutbound[] = [];
   private onSignal: (signal: ServerSignal) => void;
   private onClose: () => void;
+  private onReconnect?: () => void;
   private onlineHandler: () => void;
+  private visibilityHandler: () => void;
 
-  constructor(onSignal: (signal: ServerSignal) => void, onClose: () => void) {
+  constructor(
+    onSignal: (signal: ServerSignal) => void,
+    onClose: () => void,
+    onReconnect?: () => void
+  ) {
     this.onSignal = onSignal;
     this.onClose = onClose;
+    this.onReconnect = onReconnect;
+
     this.onlineHandler = () => {
-      if (!this.closedByUser && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
-        if (this.reconnectTimer !== null) {
-          window.clearTimeout(this.reconnectTimer);
-          this.reconnectTimer = null;
-        }
-        this.reconnectAttempts = 0;
-        this.openSocket().catch(() => {});
+      if (this.closedByUser) return;
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        this.forceReconnectNow();
+      } else {
+        // Confirm the existing TCP socket survived the network transition
+        this.lastInboundTs = Math.min(this.lastInboundTs, Date.now() - (PONG_SILENCE_TIMEOUT_MS - 6_000));
+        this.sendRaw({ type: 'ping' });
       }
     };
+
+    this.visibilityHandler = () => {
+      if (document.hidden || this.closedByUser) return;
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        this.forceReconnectNow();
+      } else if (Date.now() - this.lastInboundTs > PING_INTERVAL_MS) {
+        this.sendRaw({ type: 'ping' });
+      }
+    };
+
     window.addEventListener('online', this.onlineHandler);
+    document.addEventListener('visibilitychange', this.visibilityHandler);
   }
 
   connect(): Promise<void> {
@@ -242,7 +275,44 @@ export class SignallingClient {
     return this.openSocket();
   }
 
+  /** Stores the last recipient_id so reconnects reclaim the same slot after network switches. */
+  setResumeRecipientId(recipientId: string): void {
+    if (this.joinPayload && this.joinPayload.type === 'join_recipient') {
+      this.joinPayload = { ...this.joinPayload, recipient_id: recipientId };
+    }
+  }
+
+  private forceReconnectNow(): void {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectAttempts = 0;
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+      return;
+    }
+    if (this.ws) {
+      const stale = this.ws;
+      stale.onclose = null;
+      stale.onerror = null;
+      stale.onmessage = null;
+      try {
+        stale.close();
+      } catch {
+        // Ignore
+      }
+      this.ws = null;
+    }
+    this.connecting = false;
+    this.openSocket().catch(() => {});
+  }
+
   private openSocket(): Promise<void> {
+    if (this.connecting || this.closedByUser) {
+      return Promise.resolve();
+    }
+    this.connecting = true;
+
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(getWebSocketUrl());
       this.ws = ws;
@@ -250,26 +320,61 @@ export class SignallingClient {
 
       ws.onopen = () => {
         opened = true;
+        this.connecting = false;
+        const isReconnect = this.hasOpenedOnce;
+        this.hasOpenedOnce = true;
         this.reconnectAttempts = 0;
+        this.lastInboundTs = Date.now();
         this.cleanupTimers();
+
         this.stopPingTimer = createBgInterval(() => {
-          this.send({ type: 'ping' });
-        }, 15_000);
+          if (!this.ws || this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+            return;
+          }
+          // Zombie TCP detection: actively drop socket if no pong/message arrived
+          if (Date.now() - this.lastInboundTs > PONG_SILENCE_TIMEOUT_MS) {
+            try {
+              ws.close();
+            } catch {
+              // Ignore
+            }
+            return;
+          }
+          this.sendRaw({ type: 'ping' });
+        }, PING_INTERVAL_MS);
+
         if (this.joinPayload) {
-          ws.send(JSON.stringify(this.joinPayload));
+          this.sendRaw(this.joinPayload);
+        }
+
+        // Flush signalling messages buffered while offline / switching networks
+        const cutoff = Date.now() - PENDING_MESSAGE_TTL_MS;
+        const queued = this.pendingQueue.filter((item) => item.queuedAt >= cutoff);
+        this.pendingQueue = [];
+        for (const item of queued) {
+          this.sendRaw(item.payload);
+        }
+
+        if (isReconnect) {
+          this.onReconnect?.();
         }
         resolve();
       };
 
       ws.onerror = () => {
         if (!opened) {
+          this.connecting = false;
           reject(new Error('Could not connect to Ferry signalling service'));
         }
       };
 
       ws.onmessage = (event) => {
+        this.lastInboundTs = Date.now();
         try {
           const parsed = JSON.parse(event.data) as ServerSignal;
+          if (parsed.type === 'joined' && parsed.role === 'recipient' && parsed.recipient_id) {
+            this.setResumeRecipientId(parsed.recipient_id);
+          }
           this.onSignal(parsed);
         } catch {
           // Ignore malformed messages
@@ -277,18 +382,25 @@ export class SignallingClient {
       };
 
       ws.onclose = () => {
+        this.connecting = false;
         this.cleanupTimers();
+        if (this.ws === ws) {
+          this.ws = null;
+        }
         if (this.closedByUser) {
           this.onClose();
           return;
         }
-        if (this.reconnectAttempts >= 10) {
+        if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
           this.onClose();
           return;
         }
         this.reconnectAttempts += 1;
-        const delay = Math.min(8000, 1200 * this.reconnectAttempts);
+        const base = Math.min(10_000, 750 * Math.pow(1.45, this.reconnectAttempts - 1));
+        const jitter = base * 0.2 * (Math.random() * 2 - 1);
+        const delay = Math.max(400, Math.round(base + jitter));
         this.reconnectTimer = window.setTimeout(() => {
+          this.reconnectTimer = null;
           if (!this.closedByUser) {
             this.openSocket().catch(() => {});
           }
@@ -297,27 +409,66 @@ export class SignallingClient {
     });
   }
 
+  private sendRaw(payload: Record<string, unknown>): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify(payload));
+      } catch {
+        // Queue handled by caller when needed
+      }
+    }
+  }
+
   send(payload: Record<string, unknown>): void {
     if (payload.type === 'join_sender' || payload.type === 'join_recipient') {
       this.joinPayload = payload;
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(payload));
+      try {
+        this.ws.send(JSON.stringify(payload));
+        return;
+      } catch {
+        // Fall through to queue
+      }
     }
+    if (payload.type === 'ping' || payload.type === 'join_sender' || payload.type === 'join_recipient') {
+      return;
+    }
+    // Preserve critical handshake/ICE messages across transient WS drops
+    const now = Date.now();
+    this.pendingQueue = this.pendingQueue.filter((item) => now - item.queuedAt < PENDING_MESSAGE_TTL_MS);
+    if (payload.type === 'offer' || payload.type === 'answer' || payload.type === 'status_update') {
+      // Only keep the latest offer/answer/status so stale SDP doesn't replay
+      this.pendingQueue = this.pendingQueue.filter((item) => item.payload.type !== payload.type);
+    }
+    if (this.pendingQueue.length >= MAX_PENDING_MESSAGES) {
+      this.pendingQueue.shift();
+    }
+    this.pendingQueue.push({ payload, queuedAt: now });
   }
 
   close(): void {
     this.closedByUser = true;
+    this.connecting = false;
+    this.pendingQueue = [];
     window.removeEventListener('online', this.onlineHandler);
+    document.removeEventListener('visibilitychange', this.visibilityHandler);
     this.cleanupTimers();
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     if (this.ws) {
+      const ws = this.ws;
       this.ws.onclose = null;
-      this.ws.close();
+      this.ws.onerror = null;
+      this.ws.onmessage = null;
       this.ws = null;
+      try {
+        ws.close();
+      } catch {
+        // Ignore
+      }
     }
   }
 

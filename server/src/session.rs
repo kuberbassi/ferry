@@ -14,19 +14,14 @@ pub const DEFAULT_TTL_SECS: u64 = 3_600; // 1 hour
 pub const MAX_TTL_SECS: u64 = 86_400; // 24 hours
 pub const MIN_TTL_SECS: u64 = 60; // 1 minute
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExpiryPolicy {
     Manual,
+    #[default]
     Duration,
     AfterDownload,
     Inactivity,
-}
-
-impl Default for ExpiryPolicy {
-    fn default() -> Self {
-        Self::Duration
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +44,8 @@ pub enum ClientSignal {
     JoinRecipient {
         session_id: String,
         recipient_token: String,
+        #[serde(default)]
+        recipient_id: Option<String>,
     },
     Offer {
         sdp: String,
@@ -130,6 +127,7 @@ pub struct Session {
     pub sender_tx: Option<SignalTx>,
     pub sender_conn_id: Option<u64>,
     pub sender_disconnect_seq: u64,
+    pub recipient_disconnect_seq: u64,
     pub recipients: HashMap<String, SignalTx>,
 }
 
@@ -254,6 +252,7 @@ impl SessionStore {
             sender_tx: None,
             sender_conn_id: None,
             sender_disconnect_seq: 0,
+            recipient_disconnect_seq: 0,
             recipients: HashMap::new(),
         };
 
@@ -274,7 +273,7 @@ impl SessionStore {
         code: &str,
         client_ip: Option<IpAddr>,
     ) -> Result<ResolveCodeResponse, (&'static str, &'static str)> {
-        const GENERIC_ERR: (&'static str, &'static str) =
+        const GENERIC_ERR: (&str, &str) =
             ("invalid_code", "Invalid or expired pairing code.");
         const MAX_FAILURES_IN_WINDOW: u32 = 6;
         const WINDOW_MS: u64 = 120_000;
@@ -448,10 +447,22 @@ impl SessionStore {
         Ok(conn_id)
     }
 
+    #[cfg(test)]
     pub async fn join_recipient(
         &self,
         session_id: &str,
         recipient_token: &str,
+        tx: SignalTx,
+    ) -> Result<String, (&'static str, &'static str)> {
+        self.join_recipient_with_resume(session_id, recipient_token, None, tx)
+            .await
+    }
+
+    pub async fn join_recipient_with_resume(
+        &self,
+        session_id: &str,
+        recipient_token: &str,
+        resume_recipient_id: Option<&str>,
         tx: SignalTx,
     ) -> Result<String, (&'static str, &'static str)> {
         let mut guard = self.inner.write().await;
@@ -474,6 +485,17 @@ impl SessionStore {
             ));
         }
 
+        // Allow the exact same reconnecting recipient (network switch / zombie TCP)
+        // to reclaim its slot cleanly instead of hitting session_full.
+        if let Some(prev_id) = resume_recipient_id {
+            if let Some(old_tx) = session.recipients.remove(prev_id) {
+                let _ = old_tx.try_send(ServerSignal::Error {
+                    code: "session_superseded".to_string(),
+                    message: "Reconnected from a new network connection.".to_string(),
+                });
+            }
+        }
+
         // Strict 1-recipient-per-session policy matches sender's single peer connection
         if session.recipients.len() >= MAX_RECIPIENTS_PER_SESSION {
             return Err((
@@ -484,6 +506,7 @@ impl SessionStore {
 
         let recipient_id = generate_token(8);
         session.recipients.insert(recipient_id.clone(), tx.clone());
+        session.recipient_disconnect_seq += 1;
         session.last_activity_ms = now_ms();
         session.state = SessionState::Connecting;
 
@@ -582,19 +605,39 @@ impl SessionStore {
         }
     }
 
-    pub async fn disconnect_recipient(&self, session_id: &str, recipient_id: &str) {
+    /// Removes a disconnected recipient socket and returns a grace-period sequence
+    /// number if it was actually the active slot. Caller notifies `PeerLeft` only
+    /// after the grace window if no recipient reconnected.
+    pub async fn disconnect_recipient(&self, session_id: &str, recipient_id: &str) -> Option<u64> {
         let mut guard = self.inner.write().await;
         if let Some(session) = guard.get_mut(session_id) {
-            session.recipients.remove(recipient_id);
-            session.last_activity_ms = now_ms();
-            if session.recipients.is_empty() && session.state != SessionState::Completed {
-                session.state = SessionState::Waiting;
+            if session.recipients.remove(recipient_id).is_some() {
+                session.recipient_disconnect_seq += 1;
+                session.last_activity_ms = now_ms();
+                return Some(session.recipient_disconnect_seq);
             }
-            if let Some(sender_tx) = &session.sender_tx {
-                let _ = sender_tx.try_send(ServerSignal::PeerLeft {
-                    role: "recipient".to_string(),
-                    recipient_id: Some(recipient_id.to_string()),
-                });
+        }
+        None
+    }
+
+    pub async fn notify_recipient_left_if_offline(
+        &self,
+        session_id: &str,
+        recipient_id: &str,
+        disconnect_seq: u64,
+    ) {
+        let mut guard = self.inner.write().await;
+        if let Some(session) = guard.get_mut(session_id) {
+            if session.recipients.is_empty() && session.recipient_disconnect_seq == disconnect_seq {
+                if session.state != SessionState::Completed {
+                    session.state = SessionState::Waiting;
+                }
+                if let Some(sender_tx) = &session.sender_tx {
+                    let _ = sender_tx.try_send(ServerSignal::PeerLeft {
+                        role: "recipient".to_string(),
+                        recipient_id: Some(recipient_id.to_string()),
+                    });
+                }
             }
         }
     }
@@ -643,12 +686,8 @@ fn is_expired(session: &Session, now: u64) -> bool {
             return true;
         }
     }
-    if session.expiry_policy == ExpiryPolicy::Inactivity
+    session.expiry_policy == ExpiryPolicy::Inactivity
         && now.saturating_sub(session.last_activity_ms) >= 15 * 60 * 1000
-    {
-        return true;
-    }
-    false
 }
 
 pub fn is_valid_token_format(s: &str, min_len: usize, max_len: usize) -> bool {
@@ -916,5 +955,70 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(after_end.0, "invalid_code");
+    }
+
+    #[tokio::test]
+    async fn recipient_reconnect_supersedes_stale_slot_and_grace_suppresses_blip() {
+        let store = SessionStore::new();
+        let created = store
+            .create_session(ExpiryPolicy::Duration, Some(300), None, None)
+            .await
+            .unwrap();
+
+        let (s_tx, mut s_rx) = mpsc::channel(MAX_OUTGOING_SIGNAL_QUEUE);
+        store
+            .join_sender(&created.session_id, &created.sender_token, s_tx)
+            .await
+            .unwrap();
+        assert!(matches!(s_rx.recv().await, Some(ServerSignal::Joined { .. })));
+
+        // Recipient joins on Wi-Fi
+        let (r1_tx, mut r1_rx) = mpsc::channel(MAX_OUTGOING_SIGNAL_QUEUE);
+        let rid1 = store
+            .join_recipient(&created.session_id, &created.recipient_token, r1_tx)
+            .await
+            .unwrap();
+        assert!(matches!(r1_rx.recv().await, Some(ServerSignal::Joined { .. })));
+        assert!(matches!(s_rx.recv().await, Some(ServerSignal::PeerJoined { .. })));
+
+        // Different device without matching recipient_id must still hit session_full
+        let (other_tx, _other_rx) = mpsc::channel(MAX_OUTGOING_SIGNAL_QUEUE);
+        let full_err = store
+            .join_recipient_with_resume(&created.session_id, &created.recipient_token, Some("wrongid"), other_tx)
+            .await
+            .unwrap_err();
+        assert_eq!(full_err.0, "session_full");
+
+        // Same device switches to 5G while old TCP socket is still half-open
+        let (r2_tx, mut r2_rx) = mpsc::channel(MAX_OUTGOING_SIGNAL_QUEUE);
+        let rid2 = store
+            .join_recipient_with_resume(&created.session_id, &created.recipient_token, Some(&rid1), r2_tx)
+            .await
+            .unwrap();
+        assert_ne!(rid1, rid2);
+        assert!(matches!(
+            r1_rx.recv().await,
+            Some(ServerSignal::Error { code, .. }) if code == "session_superseded"
+        ));
+        assert!(matches!(r2_rx.recv().await, Some(ServerSignal::Joined { .. })));
+        assert!(matches!(
+            s_rx.recv().await,
+            Some(ServerSignal::PeerJoined { recipient_id, .. }) if recipient_id == rid2
+        ));
+
+        // Stale disconnect from rid1 must not schedule PeerLeft
+        assert!(store.disconnect_recipient(&created.session_id, &rid1).await.is_none());
+
+        // Disconnecting rid2 enters grace window; stale seq does not fire PeerLeft
+        let seq = store.disconnect_recipient(&created.session_id, &rid2).await.unwrap();
+        store.notify_recipient_left_if_offline(&created.session_id, &rid2, seq + 99).await;
+        assert!(s_rx.try_recv().is_err());
+
+        // Matching seq after grace period expires emits PeerLeft cleanly
+        store.notify_recipient_left_if_offline(&created.session_id, &rid2, seq).await;
+        assert!(matches!(
+            s_rx.recv().await,
+            Some(ServerSignal::PeerLeft { recipient_id: Some(r), .. }) if r == rid2
+        ));
     }
 }
