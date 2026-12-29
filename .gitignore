@@ -10,3 +10,10 @@ web/.env*
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Local AI agent instructions & skills
+AGENTS.md
+AGENT.md
+CLAUDE.md
+.agents/
+.claude/
