@@ -54,7 +54,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({ page, onBack, onSwitch }) 
                 Privacy Policy
               </h1>
               <p className="mt-1 text-[13.5px] text-slate-500 dark:text-zinc-400">
-                How Ferry handles your files, pairing codes, connection metadata, and temporary sessions.
+                How Ferry handles your files, pairing codes, connection metadata, and temporary sessions. Effective December 31, 2026.
               </p>
             </header>
 
@@ -150,7 +150,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({ page, onBack, onSwitch }) 
                 Terms of Use
               </h1>
               <p className="mt-1 text-[13.5px] text-slate-500 dark:text-zinc-400">
-                Practical expectations, limitations, and responsibilities when using Ferry.
+                Practical expectations, limitations, and responsibilities when using Ferry. Effective December 31, 2026.
               </p>
             </header>
 
