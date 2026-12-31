@@ -14,6 +14,30 @@ pub const DEFAULT_TTL_SECS: u64 = 3_600; // 1 hour
 pub const MAX_TTL_SECS: u64 = 86_400; // 24 hours
 pub const MIN_TTL_SECS: u64 = 60; // 1 minute
 
+pub fn configured_max_sessions_per_ip() -> usize {
+    std::env::var("MAX_SESSIONS_PER_IP")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&v| v > 0 && v <= 500)
+        .unwrap_or(MAX_SESSIONS_PER_IP)
+}
+
+pub fn configured_default_ttl_secs() -> u64 {
+    std::env::var("DEFAULT_TTL_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(|v| v.clamp(MIN_TTL_SECS, configured_max_ttl_secs()))
+        .unwrap_or(DEFAULT_TTL_SECS)
+}
+
+pub fn configured_max_ttl_secs() -> u64 {
+    std::env::var("MAX_TTL_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(|v| v.clamp(MIN_TTL_SECS, 7 * 86_400))
+        .unwrap_or(MAX_TTL_SECS)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExpiryPolicy {
@@ -207,9 +231,10 @@ impl SessionStore {
             return Err(("capacity_exceeded", "Signalling server is at capacity. Try again shortly."));
         }
 
+        let max_per_ip = configured_max_sessions_per_ip();
         if let Some(ip) = creator_ip {
             let ip_count = guard.values().filter(|s| s.creator_ip == Some(ip)).count();
-            if ip_count >= MAX_SESSIONS_PER_IP {
+            if ip_count >= max_per_ip {
                 return Err((
                     "rate_limited",
                     "Too many active sessions from this address. Close an existing session first.",
@@ -218,12 +243,13 @@ impl SessionStore {
         }
 
         let now = now_ms();
+        let max_ttl = configured_max_ttl_secs();
         let ttl = ttl_seconds
-            .unwrap_or(DEFAULT_TTL_SECS)
-            .clamp(MIN_TTL_SECS, MAX_TTL_SECS);
+            .unwrap_or_else(configured_default_ttl_secs)
+            .clamp(MIN_TTL_SECS, max_ttl);
 
         let expires_at_ms = match expiry_policy {
-            ExpiryPolicy::Manual => Some(now + MAX_TTL_SECS * 1000),
+            ExpiryPolicy::Manual => Some(now + max_ttl * 1000),
             ExpiryPolicy::Duration | ExpiryPolicy::Inactivity | ExpiryPolicy::AfterDownload => {
                 Some(now + ttl * 1000)
             }
